@@ -33,12 +33,12 @@ set -uo pipefail
 # Derived from `cargo test --release --lib -- --list`, not guessed.
 #
 #   randomx::jit::                  the emitter, compiler and JIT-memory unit
-#                                   tests (66) — encodings checked bit-for-bit
+#                                   tests (67) — encodings checked bit-for-bit
 #   native_loop_diff_tests::        differential: the emitted native loop vs the
 #                                   interpreter, from byte-identical state (4)
 #   full_hash_tests::               known-answer vectors and the native-loop
 #                                   guards, end-to-end through the JIT
-#                                   (15 + 1 ignored 2 GiB light-vs-full test)
+#                                   (16 + 1 ignored 2 GiB light-vs-full test)
 #   full_hash_v2_tests::            RandomX v2 known-answer vectors (2)
 #   v2_jit_tests::                  v2 through the JIT + the share-cache key (2)
 #   randomx::vm::native_loop        the guards that decide whether the native
@@ -61,8 +61,8 @@ JIT_FILTERS=(
 # Exact pass count. libtest exits 0 when a filter matches nothing, so without
 # this the gate would go green after a module rename silently emptied it.
 # Update deliberately, in the same commit that adds or removes a test.
-# 66 jit unit + 4 differential + 15 known-answer/guard + 2 v2 + 2 v2-jit + 3 vm.
-EXPECTED_PASSES=92
+# 67 jit unit + 4 differential + 16 known-answer/guard + 2 v2 + 2 v2-jit + 3 vm.
+EXPECTED_PASSES=94
 
 # ---------------------------------------------------------------------------
 # Host guard: on x86_64 every test above is cfg'd out and libtest exits 0.

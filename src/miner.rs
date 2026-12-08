@@ -164,7 +164,7 @@ impl Miner {
         wallet: &str,
         threads: u32,
         donate_level: u8,
-        tls_fingerprint: Option<crate::pool_connection::CertFingerprint>,
+        tls_fingerprint: Option<crate::pool_connection::CertPins>,
     ) -> Result<(), String> {
         let max_threads = thread::available_parallelism()
             .map(|n| n.get() as u32)
@@ -186,7 +186,7 @@ impl Miner {
             );
         }
 
-        let connection = Arc::new(PoolConnection::with_tls_fingerprint(
+        let connection = Arc::new(PoolConnection::with_tls_pins(
             donate_level,
             tls_fingerprint,
         ));

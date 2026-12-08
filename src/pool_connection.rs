@@ -72,6 +72,11 @@ const ROTATION_SETTLE_YIELD: Duration = Duration::from_millis(10);
 /// SHA-256 of a server certificate, as `tls-fingerprint` pins it.
 pub type CertFingerprint = [u8; 32];
 
+/// The certificates an operator has pinned. Non-empty by construction at the
+/// parse boundary (`parse_cert_fingerprints` refuses an empty list); a pin list
+/// matches if ANY entry equals the SHA-256 of the presented leaf certificate.
+pub type CertPins = Vec<CertFingerprint>;
+
 /// Parse a 64-character hex SHA-256 fingerprint, as printed by
 /// `openssl x509 -noout -fingerprint -sha256`. Case-insensitive, and colons are
 /// accepted because that is how openssl prints it.
@@ -82,6 +87,35 @@ pub fn parse_cert_fingerprint(text: &str) -> Option<CertFingerprint> {
     }
     let bytes = hex_decode(&cleaned)?;
     bytes.try_into().ok()
+}
+
+/// Parse a comma-separated list of fingerprints, each in any form
+/// `parse_cert_fingerprint` accepts; whitespace around each entry is ignored.
+///
+/// Every entry must parse. An empty entry (`a,,b`, a trailing comma) or a
+/// malformed one is an error naming its 1-based position, never silently
+/// skipped: silently dropping an entry would pin the operator to a different
+/// set than the one they wrote and reviewed, with no hint as to why.
+pub fn parse_cert_fingerprints(text: &str) -> Result<CertPins, String> {
+    if text.trim().is_empty() {
+        return Err("no fingerprints given".to_string());
+    }
+    text.split(',')
+        .enumerate()
+        .map(|(i, entry)| {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                return Err(format!("fingerprint entry {} is empty", i + 1));
+            }
+            parse_cert_fingerprint(entry).ok_or_else(|| {
+                format!(
+                    "fingerprint entry {} is not 64 hex characters (SHA-256): {:?}",
+                    i + 1,
+                    entry
+                )
+            })
+        })
+        .collect()
 }
 
 /// The Mozilla root store, from the `webpki-roots` crate already in `Cargo.toml`.
@@ -104,16 +138,17 @@ fn webpki_verifier() -> Result<Arc<WebPkiServerVerifier>, String> {
 /// accept-anything verifier left the whole suite green — the seven tests written
 /// for this change all exercised the pinning path, so the security property that
 /// matters most had no coverage at all.
-fn server_verifier(fingerprint: Option<CertFingerprint>) -> Arc<dyn ServerCertVerifier> {
+fn server_verifier(pins: Option<CertPins>) -> Arc<dyn ServerCertVerifier> {
     let inner = webpki_verifier()
         .unwrap_or_else(|e| panic!("{e}; refusing to fall back to unverified TLS"));
-    match fingerprint {
+    match pins {
         Some(expected) => Arc::new(PinnedCertVerifier { inner, expected }),
         None => inner,
     }
 }
 
-/// Accepts exactly one certificate, identified by its SHA-256 fingerprint.
+/// Accepts only the pinned certificates, each identified by its SHA-256
+/// fingerprint.
 ///
 /// This exists because the Monero pool landscape mostly cannot satisfy WebPKI.
 /// Surveyed 2026-09-13: `pool.supportxmr.com:443` and
@@ -121,6 +156,7 @@ fn server_verifier(fingerprint: Option<CertFingerprint>) -> Arc<dyn ServerCertVe
 /// subject is the stock `C=IT, ST=Pool, L=Daemon, O=Mining Pool` shipped with pool
 /// daemon software, named `CN=mining.pool` / `CN=mining.proxy` — so they fail on both
 /// trust chain and hostname, and are valid for a century so they never rotate.
+/// (supportxmr has since changed: see the pin-list paragraph below.)
 /// `monerohash.com:9999` is the opposite case: a genuine Let's Encrypt
 /// certificate for the right host that had simply expired.
 ///
@@ -128,6 +164,11 @@ fn server_verifier(fingerprint: Option<CertFingerprint>) -> Arc<dyn ServerCertVe
 /// than waving it through. The operator records the certificate they expect; a
 /// substituted one then fails, which is precisely what a blanket bypass cannot
 /// detect.
+///
+/// It takes a list rather than one pin because some pools load-balance over
+/// several servers, each with its own certificate: `pool.supportxmr.com:443`,
+/// surveyed 2026-12-09, is DNS round-robin over three IPs serving three
+/// different self-signed certificates.
 ///
 /// **Signature verification is delegated, not skipped.** The verifier this
 /// replaced also stubbed `verify_tls12_signature` and `verify_tls13_signature`
@@ -139,7 +180,7 @@ fn server_verifier(fingerprint: Option<CertFingerprint>) -> Arc<dyn ServerCertVe
 #[derive(Debug)]
 struct PinnedCertVerifier {
     inner: Arc<WebPkiServerVerifier>,
-    expected: CertFingerprint,
+    expected: CertPins,
 }
 
 impl ServerCertVerifier for PinnedCertVerifier {
@@ -152,7 +193,9 @@ impl ServerCertVerifier for PinnedCertVerifier {
         _now: rustls::pki_types::UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let actual = ring::digest::digest(&ring::digest::SHA256, end_entity.as_ref());
-        if actual.as_ref() == self.expected {
+        // `any` over an empty list is false, so an empty pin list accepts nothing
+        // (fail-closed).
+        if self.expected.iter().any(|e| e[..] == actual.as_ref()[..]) {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::General(format!(
@@ -161,7 +204,7 @@ impl ServerCertVerifier for PinnedCertVerifier {
                  | openssl x509 -noout -fingerprint -sha256` and update \
                  --tls-fingerprint. If you did not expect a change, treat this as a \
                  possible interception and do not simply overwrite the pin.",
-                hex_encode(&self.expected),
+                self.expected.iter().map(|e| hex_encode(e)).collect::<Vec<_>>().join(", "),
                 hex_encode(actual.as_ref()),
             )))
         }
@@ -380,7 +423,7 @@ pub struct PoolConnection {
     /// Set when the operator pinned a certificate. Kept so `connect` can detect
     /// the case where a pin was configured but the port is not treated as TLS —
     /// otherwise the pin is silently inert while the startup log says otherwise.
-    pinned_fingerprint: Option<CertFingerprint>,
+    pinned: Option<CertPins>,
     session_id: Mutex<String>,
     accepted_shares: AtomicU32,
     rejected_shares: AtomicU32,
@@ -447,10 +490,11 @@ impl Default for PoolConnection {
 
 impl PoolConnection {
     pub fn new(donate_level: u8) -> Self {
-        Self::with_tls_fingerprint(donate_level, None)
+        Self::with_tls_pins(donate_level, None)
     }
 
-    /// `fingerprint` pins the pool's certificate by SHA-256. `None` — the
+    /// `pins` pins the pool's certificate(s) by SHA-256; a certificate matching
+    /// any of them is accepted. `None` — the
     /// default — uses standard WebPKI validation: trust chain, hostname and
     /// expiry, all checked.
     ///
@@ -458,17 +502,19 @@ impl PoolConnection {
     /// downgrade. Falling back to "accept anything" on an error is how a
     /// security control quietly stops existing, and this one was absent for the
     /// project's whole life without anything reporting it.
-    pub fn with_tls_fingerprint(donate_level: u8, fingerprint: Option<CertFingerprint>) -> Self {
-        if let Some(expected) = fingerprint {
+    pub fn with_tls_pins(donate_level: u8, pins: Option<CertPins>) -> Self {
+        if let Some(expected) = &pins {
             log::warn!(
-                "TLS: certificate pinned to {}. For a TLS connection this replaces the \
-                 usual checks — trust chain, hostname and expiry are NOT verified; only \
-                 that the certificate is exactly the pinned one. Re-pin if the pool \
-                 renews. Whether TLS is used at all depends on the port, and is \
+                "TLS: pinned to {} certificate(s): {}. For a TLS connection this replaces \
+                 the usual checks — trust chain, hostname and expiry are NOT verified; \
+                 only that the certificate is exactly one of the pinned ones. Re-pin if \
+                 the pool renews. Whether TLS is used at all depends on the port, and is \
                  reported when the connection is made.",
-                hex_encode(&expected)
+                expected.len(),
+                expected.iter().map(|e| hex_encode(e)).collect::<Vec<_>>().join(", ")
             );
         }
+        let pinned = pins.clone();
 
         // One call site, deliberately. This was a `match` whose two arms differed
         // only in the argument to `server_verifier` — and that duplication was the
@@ -479,7 +525,7 @@ impl PoolConnection {
         // so a test of `server_verifier` is a test of what the connection uses.
         let tls_config = ClientConfig::builder()
             .dangerous()
-            .with_custom_certificate_verifier(server_verifier(fingerprint))
+            .with_custom_certificate_verifier(server_verifier(pins))
             .with_no_client_auth();
 
         Self {
@@ -493,7 +539,7 @@ impl PoolConnection {
             user_wallet: Mutex::new(String::new()),
             donation: DonationSchedule::new(donate_level),
             tls_config: Arc::new(tls_config),
-            pinned_fingerprint: fingerprint,
+            pinned,
             session_id: Mutex::new(String::new()),
             accepted_shares: AtomicU32::new(0),
             rejected_shares: AtomicU32::new(0),
@@ -521,7 +567,7 @@ impl PoolConnection {
         // nothing is: worse than not offering pinning at all. Observed on
         // `gulf.moneroocean.stream:20128`, which really does speak TLS but is
         // not in TLS_PORTS — so the pin was accepted, announced, and ignored.
-        if self.pinned_fingerprint.is_some() && !is_tls_port(address) {
+        if self.pinned.is_some() && !is_tls_port(address) {
             return Err(format!(
                 "a TLS certificate is pinned, but port {} is not treated as a TLS port, so \
                  the connection would be plaintext and the pin would do nothing. Refusing \
@@ -2436,7 +2482,7 @@ mod tls_tests {
     /// No structural trick can close that gap, because nothing can inspect a
     /// built `ClientConfig` to learn what it will accept. Only exercising it
     /// can.
-    fn handshake_against_self_signed(fingerprint: Option<CertFingerprint>) -> Result<(), rustls::Error> {
+    fn handshake_against_self_signed(pins: Option<CertPins>) -> Result<(), rustls::Error> {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
         let cert = CertificateDer::from(
@@ -2455,10 +2501,7 @@ mod tls_tests {
 
         // Build the client from the connection's OWN config, so this tests what
         // `PoolConnection` will really use rather than a parallel construction.
-        let conn = PoolConnection::with_tls_fingerprint(
-            crate::donate::DEFAULT_DONATE_LEVEL,
-            fingerprint,
-        );
+        let conn = PoolConnection::with_tls_pins(crate::donate::DEFAULT_DONATE_LEVEL, pins);
         let name = rustls::pki_types::ServerName::try_from("mining.pool").unwrap();
         let mut client = rustls::ClientConnection::new(conn.tls_config.clone(), name).unwrap();
 
@@ -2501,14 +2544,27 @@ mod tls_tests {
             "bdd5fe3031d2729cb79dc027441988f7b4c6a2c0258e0d382f7eb1a308890c7d",
         )
         .unwrap();
-        handshake_against_self_signed(Some(pin))
+        handshake_against_self_signed(Some(vec![pin]))
             .expect("the pinned certificate must be accepted — this is the whole point of a pin");
+    }
+
+    #[test]
+    fn a_pin_list_containing_the_certificate_completes_a_real_handshake() {
+        // The correct pin LAST, after a wrong one: a verifier that only looked at
+        // the first entry would reject this.
+        let wrong = parse_cert_fingerprint(SAMPLE).unwrap();
+        let right = parse_cert_fingerprint(
+            "bdd5fe3031d2729cb79dc027441988f7b4c6a2c0258e0d382f7eb1a308890c7d",
+        )
+        .unwrap();
+        handshake_against_self_signed(Some(vec![wrong, right]))
+            .expect("a certificate matching any pin in the list must be accepted");
     }
 
     #[test]
     fn a_wrong_pin_fails_a_real_handshake() {
         let pin = parse_cert_fingerprint(SAMPLE).unwrap();
-        handshake_against_self_signed(Some(pin))
+        handshake_against_self_signed(Some(vec![pin]))
             .expect_err("a certificate that is not the pinned one must be rejected");
     }
 
@@ -2537,9 +2593,9 @@ mod tls_tests {
         // connection went out in plaintext. Refusing is the only honest
         // outcome: the alternative tells the operator they are authenticated
         // when nothing is.
-        let conn = PoolConnection::with_tls_fingerprint(
+        let conn = PoolConnection::with_tls_pins(
             crate::donate::DEFAULT_DONATE_LEVEL,
-            parse_cert_fingerprint(SAMPLE),
+            Some(vec![parse_cert_fingerprint(SAMPLE).unwrap()]),
         );
         let err = conn
             .connect("gulf.moneroocean.stream:20128")
@@ -2567,7 +2623,7 @@ mod tls_tests {
     fn a_pinned_verifier_rejects_a_certificate_that_is_not_the_pinned_one() {
         let verifier = PinnedCertVerifier {
             inner: webpki_verifier().unwrap(),
-            expected: parse_cert_fingerprint(SAMPLE).unwrap(),
+            expected: vec![parse_cert_fingerprint(SAMPLE).unwrap()],
         };
         // Any DER that is not the pinned certificate must fail. The point of the
         // pin is that a *substituted* certificate is detected, which is exactly
@@ -2597,7 +2653,7 @@ mod tls_tests {
         let expected: CertFingerprint = digest.as_ref().try_into().unwrap();
         let verifier = PinnedCertVerifier {
             inner: webpki_verifier().unwrap(),
-            expected,
+            expected: vec![expected],
         };
         let name = rustls::pki_types::ServerName::try_from("mining.pool").unwrap();
         assert!(
@@ -2606,6 +2662,125 @@ mod tls_tests {
                 .is_ok(),
             "the pinned certificate itself must be accepted, self-signed or not"
         );
+    }
+
+    // --- GitHub #64: a list of pins -----------------------------------------
+    // pool.supportxmr.com:443 is DNS round-robin over three servers, each with
+    // its own self-signed certificate, so one pin fails two connections in three.
+
+    /// SAMPLE with its first hex digit changed: a second, distinct valid pin.
+    fn other_sample(first: char) -> String {
+        format!("{first}{}", &SAMPLE[1..])
+    }
+
+    #[test]
+    fn parses_a_comma_separated_pin_list() {
+        let colons = |hex: &str| {
+            hex.as_bytes()
+                .chunks(2)
+                .map(|c| std::str::from_utf8(c).unwrap())
+                .collect::<Vec<_>>()
+                .join(":")
+        };
+        let (a, b, c) = (SAMPLE.to_string(), other_sample('0'), other_sample('f'));
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        let text = format!("{} , {},{}  ", colons(&a), b, colons(&c));
+        let pins = parse_cert_fingerprints(&text).expect("a well-formed list must parse");
+        assert_eq!(
+            pins,
+            vec![
+                parse_cert_fingerprint(&a).unwrap(),
+                parse_cert_fingerprint(&b).unwrap(),
+                parse_cert_fingerprint(&c).unwrap(),
+            ],
+            "every entry, in order"
+        );
+    }
+
+    #[test]
+    fn a_single_pin_list_parses() {
+        assert_eq!(
+            parse_cert_fingerprints(SAMPLE),
+            Ok(vec![parse_cert_fingerprint(SAMPLE).unwrap()])
+        );
+    }
+
+    #[test]
+    fn an_empty_entry_in_a_pin_list_is_an_error() {
+        // Built from real pins, so entry 1 is valid and only entry 2 can be blamed.
+        for text in [format!("{SAMPLE},,{SAMPLE}"), format!("{SAMPLE},")] {
+            let e = parse_cert_fingerprints(&text)
+                .expect_err("an empty entry must not be silently skipped");
+            assert!(e.contains("entry 2"), "must name position 2 for {text:?}, got: {e}");
+        }
+        assert_eq!(
+            parse_cert_fingerprints("  "),
+            Err("no fingerprints given".to_string())
+        );
+    }
+
+    #[test]
+    fn a_malformed_entry_in_a_pin_list_is_an_error() {
+        let text = format!("{SAMPLE},{}", &SAMPLE[..63]);
+        let e = parse_cert_fingerprints(&text)
+            .expect_err("a malformed entry must not be silently dropped");
+        assert!(e.contains("entry 2"), "must name position 2, got: {e}");
+        assert!(e.contains(&SAMPLE[..63]), "must quote the offending text, got: {e}");
+    }
+
+    fn verify_with_pins(pins: CertPins, der: &[u8]) -> Result<ServerCertVerified, rustls::Error> {
+        let verifier = PinnedCertVerifier {
+            inner: webpki_verifier().unwrap(),
+            expected: pins,
+        };
+        let cert = rustls::pki_types::CertificateDer::from(der.to_vec());
+        let name = rustls::pki_types::ServerName::try_from("example.com").unwrap();
+        verifier.verify_server_cert(&cert, &[], &name, &[], rustls::pki_types::UnixTime::now())
+    }
+
+    fn sha256_of(der: &[u8]) -> CertFingerprint {
+        ring::digest::digest(&ring::digest::SHA256, der)
+            .as_ref()
+            .try_into()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_certificate_matching_any_pin_is_accepted() {
+        let der = [1u8, 2, 3];
+        let actual = sha256_of(&der);
+        let other1 = parse_cert_fingerprint(SAMPLE).unwrap();
+        let other2 = parse_cert_fingerprint(&other_sample('0')).unwrap();
+        assert!(
+            verify_with_pins(vec![other1, other2, actual], &der).is_ok(),
+            "a match in the last position must be accepted"
+        );
+        assert!(
+            verify_with_pins(vec![actual, other1], &der).is_ok(),
+            "a match in the first position must be accepted"
+        );
+    }
+
+    #[test]
+    fn a_certificate_matching_no_pin_is_rejected() {
+        let der = [1u8, 2, 3];
+        let other1 = parse_cert_fingerprint(SAMPLE).unwrap();
+        let other2 = parse_cert_fingerprint(&other_sample('0')).unwrap();
+        let e = verify_with_pins(vec![other1, other2], &der)
+            .expect_err("a certificate matching no pin must be rejected");
+        let msg = e.to_string();
+        assert!(
+            msg.contains(SAMPLE) && msg.contains(&other_sample('0')),
+            "the error must list every expected pin, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn an_empty_pin_list_rejects_everything() {
+        // Fail-closed: the parser never builds an empty list, but if one ever
+        // reaches the verifier it must accept nothing rather than everything.
+        assert!(verify_with_pins(vec![], &[1u8, 2, 3]).is_err());
     }
 
     // --- GitHub #17: pair share responses by JSON-RPC id -------------------

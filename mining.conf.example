@@ -2,9 +2,10 @@
 # Copy to mining.conf and fill in your values:
 #   cp mining.conf.example mining.conf
 
-# NOTE: as surveyed 2026-09-13 this pool presents a self-signed certificate
-# (CN=mining.pool), so it needs TLS_FINGERPRINT set — see the bottom of this
-# file. A pool with an ordinary certificate needs no extra configuration.
+# NOTE: as surveyed 2026-12-09 this pool presents self-signed certificates —
+# three different ones, from three servers behind one name — so it needs
+# TLS_FINGERPRINT set to all of them; see the bottom of this file. A pool with
+# an ordinary certificate needs no extra configuration.
 POOL=pool.supportxmr.com:443
 WALLET=YOUR_WALLET_ADDRESS_HERE
 # THREADS: leave unset to auto-detect performance cores.
@@ -36,24 +37,41 @@ NATIVE_LOOP=
 # are re-checked, not the hundreds per second that are discarded. Leave it on.
 VERIFY_SHARES=
 # TLS_FINGERPRINT: pin the pool's TLS certificate by its SHA-256 fingerprint,
-# 64 hex characters. Colons are fine — paste openssl's output as-is.
+# 64 hex characters. Colons are fine — paste openssl's output as-is. For several
+# certificates, separate them with commas and NO spaces; a certificate matching
+# any of them is accepted.
 #
 # Leave this UNSET unless you need it. By default MinerTim fully verifies the
 # pool's certificate: trust chain, hostname and expiry. That is what you want,
 # and it needs no configuration.
 #
 # You need a pin when a pool's certificate cannot pass that check. Several
-# Monero pools ship the stock self-signed certificate that comes with the pool
-# daemon software — it is named CN=mining.pool or CN=mining.proxy, so it fails
-# on both trust and hostname no matter how long it is valid for. Surveyed
-# 2026-09-13, pool.supportxmr.com:443 and gulf.moneroocean.stream:20128 are both
-# in this category.
+# Monero pools ship a self-signed certificate that fails on both trust and
+# hostname. gulf.moneroocean.stream:20128 still serves the stock pool-daemon
+# certificate named CN=mining.proxy (verified 2026-12-09).
+#
+# pool.supportxmr.com:443 is a harder case. As of 2026-12-09 the name is DNS
+# round-robin over three servers, each serving a DIFFERENT self-signed
+# certificate (O=go-crypto-pool, CN=:4444):
+#
+#   15.235.234.220  AC:10:BF:64:B8:28:5B:1D:07:E1:B9:0C:5C:2A:9B:50:41:19:AC:AF:20:65:41:39:D0:0B:42:03:D3:0F:B4:A3
+#   15.235.234.128  D7:DB:F9:20:42:C9:74:73:D8:F2:21:5D:B7:4B:A5:72:97:E5:55:34:CB:6A:B9:6C:E5:46:1A:FB:61:B9:D7:FA
+#   15.235.234.199  7A:E7:CA:C0:19:91:08:82:E5:1F:7D:88:FA:0D:CD:8B:0B:60:E8:CF:7F:09:21:E9:DB:69:4F:12:32:EA:97:F7
+#
+# Pinning only one of them fails two connections in three. The name is also
+# geo-DNS (a CNAME to a regional host), so your region may get different
+# servers: read every server's certificate yourself and pin all of them,
+# comma-separated:
+#
+#   dig +short pool.supportxmr.com
+#   openssl s_client -connect <ip>:443 -servername pool.supportxmr.com \
+#     </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
 #
 # A pin is not a bypass. It says "accept exactly this certificate", so if someone
 # substitutes their own, the connection fails — which is precisely what accepting
 # everything cannot detect.
 #
-# Read a pool's fingerprint:
+# Read a single-server pool's fingerprint:
 #
 #   openssl s_client -connect <host>:<port> -servername <host> </dev/null 2>/dev/null \
 #     | openssl x509 -noout -fingerprint -sha256
@@ -65,6 +83,7 @@ VERIFY_SHARES=
 #     attacker. Read it from a network you trust, ideally more than one.
 #   * A pin breaks when the pool renews its certificate, and mining stops until
 #     you update this line. Pools using Let's Encrypt rotate roughly every 90
-#     days; the self-signed pool certificates above are typically issued for a
-#     century and never change.
+#     days. Self-signed lifetimes vary: the stock CN=mining.proxy certificate
+#     is issued for about a century, but supportxmr's current certificates are
+#     valid for one year (to Nov 2027), so expect to re-pin then.
 TLS_FINGERPRINT=

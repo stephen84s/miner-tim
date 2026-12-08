@@ -8298,3 +8298,75 @@ Not independently reviewed, by explicit instruction ("Don't need opus for this o
 
 - Whether the ~7% gap between this run's 11-thread figure and the previous README figure reflects a real improvement (e.g. from accumulated work since the README was last measured) or ordinary thermal/day-to-day variance — not investigated, since the user confirmed matching conditions and asked for the figures to be updated on that basis, not for a root-cause analysis of the delta.
 - A fresh, same-session 12-thread comparison to go with the new 11-thread figure — not run; the "Leave one core free" paragraph's existing comparison stands as the only current evidence on that specific question.
+
+### CI-04 (2026-12-09): every pull request blocked — jit-macos moved off retired macos-14; nine RustSec advisories cleared
+
+**Request / Goal**
+
+Found while reviewing PR #74: every pull request was blocked by two required checks failing for reasons unrelated to any PR. Goal: make them green on the branch's own tree without touching branch protection. The five required contexts are unchanged; the `jit-macos` job name is unchanged, so they still match.
+
+**The two failures** (established by the lead before this entry was written; the commands and outputs are his, recorded here, not re-run for this entry):
+
+1. **`jit-macos` cancelled in 2 s** with the annotation "The configuration 'macos-14-arm64-us-default' is not supported" (run 48154068291, check-run 147788594330). The last green `jit` run on `macos-14` was 2026-11-04; first observed failing 2026-12-08 20:27Z. It went unnoticed for up to a month because CI runs only on pull requests (the CI-03 trade-off: no push-triggered run on `main` to catch it).
+2. **`audit` failed on nine RustSec advisories** in `main`'s lockfile: RUSTSEC-2026-0346, -0347, -0348, -0349 (rustls 0.23.45); RUSTSEC-2026-0382 (rustls-webpki 0.103.15); RUSTSEC-2026-0649, -0650, -0659 (serde_json 1.0.149); RUSTSEC-2026-0381 (webpki-roots 1.0.6). Dependabot #63 (rustls only) failed the same audit.
+
+**Commits on `ci-04-unblock`**, oldest first: `d740725` (jit-macos to macos-15), `39c6352` (dependency bump), `d51c11d`, `1f7ad04`, `92ead2e` (review ledger commits), `856c258` (review round 1 fixes).
+
+**Files Changed**
+
+Taken from `git diff --stat main...HEAD` (15 files, 220 insertions, 32 deletions, ledger included) and `git diff -U0 main...HEAD`. Line numbers are in the post-change file.
+
+- `.github/workflows/jit.yml`: `jit-macos` `runs-on: macos-14` changed to `macos-15` (line 89), with a comment at 82–88 recording the retirement, the failure, and the deprecation schedule. Comments also at 16, 80, 112 and 121–123 (the `native` comment now says it was observed on macos-14 and is not re-observed on macos-15).
+- `.github/workflows/ci.yml` (258) and `.github/workflows/release.yml` (22): comments only.
+- `Cargo.lock`: rustls 0.23.45 → 0.23.48 (lines 566, 568); rustls-webpki 0.103.15 → 0.103.17 (590, 592); serde_json 1.0.149 → 1.0.157 (646, 648); webpki-roots 1.0.6 → 1.0.12 (732, 734).
+- `Cargo.toml` (16): `serde_json = "1.0.157"` (floor raised).
+- Comments and docs only: `Makefile` (66), `scripts/verify-jit.sh` (11), `src/pool_connection.rs` (2234, a test comment; no code), `CLAUDE.md` (409, 496, 527, 682), `RELEASING.md` (18, 168, 170), `DESIGN_JIT_NATIVE_LOOP.md` (9), `.claude/agents/ci-reviewer.md` (39, 69, 72), `.claude/agents/jit-reviewer.md` (54), `.claude/agents/_shared-context.md` (75).
+- `REVIEW_PR75.md` (179 lines): the review ledger. **It is tracked on this branch and must be removed before merge** (CLAUDE.md step 0; the CI check fails if it reaches the PR). It is not part of the change.
+
+The `CLAUDE.md` "Current task" paragraph is not changed by this entry; it belongs to the RESEARCH-03 branch.
+
+**Behaviour changes**
+
+- **Runner.** `jit-macos` now runs on `macos-15`, which the actions/runner-images README lists as arm64. The first run on it reported `Apple M1 (Virtual)`, 3 cores, 7168 MiB.
+- **Dependencies.** The four bumps above, with `cargo update`. No Rust logic changed. Two behaviour changes come with the bumps and are discussed under the review below (P-384 preference, and dropped webpki roots).
+
+**Verification Performed**
+
+Observed:
+
+- `cargo audit` clean after the bump (lead).
+- Local `make check` ok; `make test`: 203 passed / 3 ignored (lib), 20 passed (bin) (lead's local run; the brief does not record which commit it ran on).
+- CI on PR #75 at head **`39c6352`**, the bump before the review fixes: all five required checks green. `jit-macos` ran on image `macos-15-arm64 20261130.0572.1`, host `Apple M1 (Virtual)`, 3 cores, 7168 MiB. The `verify-jit` gate: debug **92 passed** (474.8 s), release **92 passed** (153.9 s).
+- Live TLS smoke test by the lead, release build, one thread, about 30 s per pool, with the bumped dependencies:
+  - `monerohash.com:9999`, unpinned (Let's Encrypt, WebPKI path): TLS connected, login, jobs received.
+  - `pool.hashvault.pro:443`, pinned (self-signed): connected, login, jobs received.
+  - `gulf.moneroocean.stream:20128` with a pin was refused because port 20128 is not in `TLS_PORTS`. Pre-existing, tracked by #65; not caused by this change.
+- Reviewer (ci-reviewer, Opus): `ServerCertVerifier` trait file byte-identical between rustls 0.23.45 and 0.23.48. Break-tested an accept-all verifier under the new lockfile: 2 tests failed.
+
+Inferred, not observed:
+
+- That `target-cpu=native` behaves on macos-15 as it did on macos-14. The reviewer flagged this as unverified (F6 below); the jit.yml comment now says so.
+
+**Review (Opus, ci-reviewer, round 1): mergeable, 0 blocker, 0 major.** Ledger `REVIEW_PR75.md`, final commit **`92ead2e`** (`git show 92ead2e:REVIEW_PR75.md`; the branch copy is removed before merge). Sealed predictions were written before the reviewer was spawned: that the hardware claim would need evidence (supplied by the `jit-macos` log above), that the macos-15 `target-cpu` claim was unverified, and that the change was mergeable. Findings:
+
+- **F1** (not predicted): stale `macos-14` references in `RELEASING.md` (18, 168–170), `DESIGN_JIT_NATIVE_LOOP.md` (9) and a `pool_connection.rs` test comment (2234). Fixed in `856c258`.
+- **F2**: date precision. Fixed in `856c258`.
+- **F6** (predicted): the `target-cpu=native` failure on macos-15 was claimed but never observed. Comment reworded in `856c258`.
+- **F3**: recommends closing dependabot #63 as superseded. Not done here.
+- **F4**: rustls 0.23.48 with ring now offers P-384 before X25519, a behaviour change. The live smoke test above showed no effect on the two pools tried. No change made.
+- **F5**: webpki-roots 1.0.12 drops 27 roots, including DigiCert Global Root CA G1, COMODO, GTS R2, QuoVadis and Trustwave. Correct per the advisory, but an unpinned pool whose chain ends at one of them would stop connecting. Not observable in CI. No change made.
+- **F7**: a retired label is only noticed when a PR runs (the CI-03 trade-off). No change made.
+- **nit**: the `jit-macos` `target/` cache key does not include the runner image. Bump `CACHE_EPOCH` at the macos-26 move.
+
+False positives: **0**. Missed: nothing known yet.
+
+Unrelated to the bump, reported by the reviewer: `a_share_from_a_replaced_connection_is_refused_not_sent` (`pool_connection.rs:4064`, 200 ms window) failed once in five module runs. Flake check by the lead on an idle machine: `pool_connection::tls_tests` ran 8 of 8 green on the pre-bump lockfile (rustls 0.23.45) and 8 of 8 green on the bumped one (0.23.48). So it is not attributable to the bump. The reviewer's single failure came while other suites were running, which points to a timing-sensitive test under CPU contention. Filed as #76.
+
+**Not established**
+
+- **Whether the current head passes CI.** Every CI result above is for `39c6352`. `856c258` changes `jit.yml` comments and a `src/` comment; it must be run on CI before merge. The local `make check` / `make test` figures are not tied to a commit in the brief.
+- The flake above: not reproduced in 16 idle runs; its cause under load is not established (#76).
+- Whether the webpki-roots drop or the P-384 preference affects any pool beyond the two tested.
+- Whether macos-15 matches macos-14 for `target-cpu=native` (F6).
+- Whether macos-15 lasts. Deprecation is announced for August 2027 and unsupported from 2027-11-29 (actions/runner-images#15456). A move to macos-26 before then is an expectation, not a dated plan.
+- Dependabot #63 is not closed by this entry; that is the lead's action (F3).

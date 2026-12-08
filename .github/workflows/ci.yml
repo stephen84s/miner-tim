@@ -255,7 +255,7 @@ jobs:
 
       # No --test-threads cap here, unlike the macOS JIT gate: this runner has
       # 16 GB against the 6.23 GB measured at 12 threads (GitLab #7), and it runs
-      # at 4. The cap exists for the 7 GB macos-14 box, not as house style.
+      # at 4. The cap exists for the 7 GB macos-15 box, not as house style.
       #
       # --locked was added on top of the GitLab command: it fails if the build
       # would rewrite Cargo.lock, so CI tests the dependency set that is

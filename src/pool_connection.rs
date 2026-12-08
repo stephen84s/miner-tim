@@ -2231,7 +2231,7 @@ mod tls_tests {
         // Why it needs bounding at all: with an open `loop`, raising the limit
         // makes this spin, rescanning an ever-growing buffer for a newline that
         // never comes, and exhaust memory instead of failing. On the 7 GB
-        // `macos-14` runner that is an OOM rather than a verdict.
+        // `macos-15` runner that is an OOM rather than a verdict.
         //
         // 4 MiB is four times the real limit and independent of it, so a
         // sufficiently raised limit runs out of iterations and fails cleanly.

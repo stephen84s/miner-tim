@@ -14,7 +14,7 @@ Branch `test-02-isubr` (issue #71, TEST-02), diff `origin/main...HEAD`
 | 4 | Memory / ABI / W^X / cache maintenance | n/a — untouched |
 | 5 | FPCR / CFROUND | n/a — untouched |
 | 6 | Differential/KAT arms genuinely different paths | done (see F-notes) |
-| 7 | make verify-jit 94, debug + release; filters vs --list | --list done (67+4+16+2+2+3=94); verify-jit running |
+| 7 | make verify-jit 94, debug + release; filters vs --list | done — GATE PASSED Darwin arm64, debug 94 passed (583 s), release 94 passed (241 s), 1 ignored each |
 | B | Independent break-tests | done — both new tests fail, only they fail |
 | X | No non-test line in src/randomx/jit/ changed | done — 12 added lines, all inside compiler.rs `mod tests`; 0 removed lines in src/ |
 
@@ -76,3 +76,65 @@ test_jit_isub_r, test_jit_isub_r_imm passed.
 Whole gate filter set under the mutation: 114 passed, 2 failed — **only the
 two new tests catch it**; no pre-existing KAT/diff test did. So the change
 closes a real gap. Source restored from a scratch copy; `git status` clean.
+
+### Gate (item 7, reproduced)
+`caffeinate -dimsu make verify-jit` on the clean branch head (rustc 1.97.1,
+Darwin arm64): `verify-jit: OK — debug profile ... 94 passed`, `OK — release
+profile ... 94 passed`, `GATE PASSED on Darwin arm64 — 94 tests, debug +
+release`, exit 0. jit-linux-arm NOT run (no PR, no CI).
+
+### Interpreter-arm break-test
+Mutated `execute_bytecode` IsubR imm path to upstream's 32-bit-negate-and-add.
+KAT FAILED at tests.rs:432 with message "interpreter". Both arms of the KAT
+can fail independently. vm.rs restored from scratch copy; tree clean.
+
+### mutants.sh (reproduced, but weak evidence) — minor M2
+`./scripts/mutants.sh emit_isub_r isub_r_imm` -> 4 caught. The 4 mutants are
+`replace emit_isub_r with ()` and `<` -> `==`/`>`/`<=` on the src test. All
+are generic; the filter `isub_r_imm` also matches the pre-existing
+`test_jit_isub_r_imm` (imm=30), which kills all of them on its own. So "4
+caught" says nothing about the i32::MIN edge case. cargo-mutants does not
+generate the #326 mutation. The hand break-test above is the real evidence.
+Do not cite the mutants number as evidence for this change.
+
+### Issue #71 vs delivered
+- "explicit-bytecode JIT unit test ... compared against the interpreter":
+  the unit test compares against the constant `100 + 0x8000_0000`, not
+  `execute_bytecode`. The constant is computed independently and is correct,
+  so this is arguably stronger. Nit N2: wording mismatch only.
+- "covers the native loop's emitter too, since it shares emit_body": TRUE
+  as a statement about the emitter (compiler.rs:810 `compile_native_loop` ->
+  `emit_body` -> `emit_instruction` -> `emit_isub_r`). NOT exercised: no test
+  runs ISUB_R imm=i32::MIN through the native loop (the mutation run showed no
+  native_loop_diff_tests case catches it). The default mining path is
+  protected by shared code, not by a test. Minor M3, not an acceptance gap.
+  Suggested follow-up: one injected IsubR src=8 imm=0xFFFF_FFFF_8000_0000
+  case in native_loop_diff_tests (no 2 GiB dataset needed).
+
+## Findings summary
+- N1 (nit): KAT doc comment says upstream's "strlen-based helper" drops the
+  32nd byte. Upstream's `initCache` uses template `N - 1` (sizeof) and the
+  upstream comment says "last byte is ignored by initCache". Outcome is the
+  same, the wording is wrong.
+- N2 (nit): unit test checks a constant, issue said "compared against the
+  interpreter". Fine as-is.
+- M1 (minor): the KAT's light-mode arm is labeled "body JIT on aarch64" but
+  does not assert the JIT allocated. On a MAP_JIT failure it silently runs
+  the interpreter and passes. Mitigated gate-wide by
+  `full_mode_v1_vm_reports_the_native_loop_effective`.
+- M2 (minor, evidence): the mutants.sh "4 caught" result does not test the
+  edge case (see above).
+- M3 (minor): native-loop coverage comes from shared code, not from a test.
+- Process nit: the implementer's commits (and this ledger's) lack the
+  `Claude-Session:` trailer from working rule 7. No session URL was given to
+  this reviewer.
+- Ignored artifacts `mutants.out/` and `mutants.out.old/` in the worktree
+  (gitignored). My run wrote `mutants.out/`.
+
+## Verdict
+**Mergeable. No blockers, no majors.** Test-only plus gate count. Upstream
+vector verified byte-for-byte. Both new tests fail on the exact #326 defect,
+and only they do. Both KAT arms are independently breakable. 94/94 in debug
+and release.
+Not verified: jit-linux-arm (no CI run); native-loop execution of the edge
+case; Linux aarch64 at all.

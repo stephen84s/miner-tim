@@ -6,15 +6,15 @@ Reviewer: ci-reviewer (cold). Base `origin/main` 88f0804; head 39c6352.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Can the gate still go red? | pending |
-| 2 | Commands exist / mean what is claimed | pending |
+| 1 | Can the gate still go red? | DONE — audit red on old lock; JIT host guard + exact count |
+| 2 | Commands exist / mean what is claimed | DONE |
 | 3 | Required-check names match | DONE — match |
-| 4 | Path filters / conditional execution | pending |
-| 5 | Live config vs description | DONE (partial) |
-| 6 | Platform assumptions (apple-m1 override on macos-15) | pending — needs run |
-| 7 | Resource limits (cores/RAM on macos-15) | pending — needs run |
-| 8 | Coverage given up | pending |
-| e | Dep bump semver + rustls changelog vs PinnedCertVerifier | pending |
+| 4 | Path filters / conditional execution | DONE — no paths/if on required jobs |
+| 5 | Live config vs description | DONE |
+| 6 | Platform assumptions (apple-m1 override on macos-15) | DONE — build OK with apple-m1; F6 |
+| 7 | Resource limits (cores/RAM on macos-15) | DONE — M1 (Virtual), 3 cores, 7168 MiB |
+| 8 | Coverage given up | DONE — see item 8 |
+| e | Dep bump semver + rustls changelog vs PinnedCertVerifier | DONE — F4, F5 |
 | d | Stale macos-14 refs describing current state | DONE — see F1 |
 
 ## Findings
@@ -110,3 +110,70 @@ message arrived within the 200 ms window). 0/3 failures in isolation, 0/4 on
 re-runs of the module: a 1-in-5 flake in a plaintext mock-pool test. I did not
 run it against the origin/main lock, so the cause is not proven.
 Not a finding against CI-04; worth an issue.
+
+### Items 6/7 — macos-15 run on PR #75 (job 147803404225), from the job log
+- Runner Image `macos-15-arm64`, version 20261130.0572.1; label `macos-15`.
+- Host facts: `Darwin arm64`, `Apple M1 (Virtual)`, `cores: 3`, `ram: 7168 MiB`.
+  The new comment's "M1, 3 cores, 7 GB" claim, and the RUST_TEST_THREADS=3 /
+  ~2.9 GB-headroom reasoning, hold on macos-15 as on macos-14.
+- `RUSTFLAGS: -C target-cpu=apple-m1` in the step env. The cold build (no cache
+  for either key) succeeded: debug `Finished` 18.75 s, release 42.83 s. So the
+  override is **sufficient** on macos-15.
+- debug: `92 passed; 0 failed; 1 ignored` (474.81 s), release `92 passed`
+  (153.94 s), `GATE PASSED on Darwin arm64 — 92 tests, debug + release`.
+- Job wall clock 20:55:01→21:06:49 = 11.8 min, plus ~5 min queued.
+
+### F6 (minor) — "on macos-14 and macos-15 `native` resolves to..." (jit.yml:111)
+The macos-15 half is asserted, not observed. With the override in place, no
+run has ever built with `native` on macos-15. It is plausible (same
+`Apple M1 (Virtual)` model), but the comment states it as fact. Either say
+"observed on macos-14; assumed on macos-15", or leave it. The override is
+harmless either way.
+
+### Item 1 (runner half) — can jit-macos still go red?
+If `macos-15` ever resolved to an x86 image, `scripts/verify-jit.sh`'s host
+guard exits 1 on non-arm64, and the exact count (92) catches a filter that
+matches nothing. A dead label goes red as before; that is how this PR
+started. Not mutated on CI: pushing a red branch would cancel the run under
+review, and the guard is unchanged code.
+
+### Item 4 — conditionals (no finding)
+`jit.yml` and `ci.yml` have no `paths:` filters. The only `continue-on-error`
+is the advisory mutation job (ci.yml:299), which is not a required context. No
+job-level `if:` on the five required jobs.
+
+### Item 8 — coverage given up
+No CI runs the Darwin JIT on macOS 14 any more, so Sonoma users rely on local
+`make verify-jit`. This is unavoidable and informational. The new `target/`
+cache key (`v1-target-jit-macos-<rust>-…`) does not include the OS image. No
+jit-macos cache existed for this run (cold), so there is no stale-SDK reuse
+today. At the next image move (macos-26, predicted in the comment) the
+restore-key prefix would restore artefacts built on the older SDK. Nit; bump
+CACHE_EPOCH then, or add `runner.os`/image to the key.
+
+### F7 (nit) — the wait between label death and the fix
+The last success was 2026-11-04 and the first failure 2026-12-08. There is no
+scheduled run, so a retired label is only noticed when a PR happens to open.
+That is the CI-03 trade-off again, and it is acceptable; mentioned for the
+AUDIT entry.
+
+## Final check status (PR #75, head 39c6352, from the check-runs API)
+| context | conclusion | duration |
+|---|---|---|
+| lint (clippy, x86_64 linux) | success | 0.6 min |
+| audit (cargo-audit / RustSec) | success | 2.6 min |
+| test (cargo test --release, x86_64 linux) | success | 5.2 min |
+| jit-macos (aarch64 darwin, make verify-jit) | success | 11.8 min |
+| jit-linux-arm (aarch64 linux, scripts/verify-jit.sh) | success | 12.5 min |
+(+ advisory mutation testing: success.) All five names equal the protection
+contexts.
+
+## Verdict
+**Mergeable.** No blocker or major findings. Minor: F1 (stale macos-14 refs in
+RELEASING.md x3, DESIGN_JIT_NATIVE_LOOP.md:9, pool_connection.rs:2234), F4
+(rustls 0.23.48 now offers P-384 first), F5 (webpki-roots drops 27 anchors
+including DigiCert Global Root CA — WebPKI pools chaining to them will stop
+connecting; unverified against real pools), F6 (unobserved macos-15 `native`
+claim). Nits: F2, F3 (close #63), F7, cache key.
+Not verified: live pool TLS after the bump (no outbound TLS from the sandbox);
+whether the tls_tests flake predates the bump; `native` failing on macos-15.

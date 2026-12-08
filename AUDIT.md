@@ -8407,7 +8407,7 @@ User asked for a survey of xmrig, the reference Monero/RandomX implementations a
 - 4-byte target rounding: excess acceptance of at most 2.4e-4 of shares at difficulty 4M (derived by the research subagent from `MAX64/d` against the truncated 32-bit compare; not re-derived by the lead).
 - Reconnecting on "Invalid job id": would worsen latency-driven rejects.
 - Light-mode fallback during dataset build.
-- Login `algo` sent as an array: cosmetic today.
+- Login `algo` sent as an array: rejected here as cosmetic. **That was wrong, and it is this survey's recorded miss.** The SEC-04 review (Opus) found that supportxmr's new go-crypto-pool backend refuses every login whose `algo` is a string (`cannot unmarshal string into Go struct field LoginRequest.algo of type []string`), on both :443 and :3333. So the README's default pool could not be mined on from `main` at all. The lead reproduced it live on 2026-12-09 and found the array accepted by every other pool probed. Filed as #77. The docs subagent had read the array requirement in xmrig-proxy's STRATUM_EXT.md but checked only nodejs-pool's acceptance of a string, not the pool the README recommends.
 
 **Verification Performed**
 

@@ -427,11 +427,10 @@
 
 ## Current task
 
-**DOC-05 — Refresh README's "How fast is it" headline figures; delete stale
-committed log.** Completed. Peak and sustained hashrate updated from an
-8-hour, 11-thread overnight run (~5,470 / ~5,280 H/s); `LIVE8H_RUN.log`
-deleted, its finding already closed via #40. See
-[`tasks/DOC-05.md`](tasks/DOC-05.md).
+**RESEARCH-03 — Upstream survey of xmrig, RandomX/Monero and pool protocol;
+issues #64–#73 filed.** Completed. Survey only: no code changed, and the ten
+issues are open and unworked. Monero mainnet is still on hard-fork version 16,
+so RandomX v2 stays blocked. See [`tasks/RESEARCH-03.md`](tasks/RESEARCH-03.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

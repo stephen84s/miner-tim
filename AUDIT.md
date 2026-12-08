@@ -8370,3 +8370,72 @@ Unrelated to the bump, reported by the reviewer: `a_share_from_a_replaced_connec
 - Whether macos-15 matches macos-14 for `target-cpu=native` (F6).
 - Whether macos-15 lasts. Deprecation is announced for August 2027 and unsupported from 2027-11-29 (actions/runner-images#15456). A move to macos-26 before then is an expectation, not a dated plan.
 - Dependabot #63 is not closed by this entry; that is the lead's action (F3).
+
+### RESEARCH-03 (2026-12-09): Upstream survey — xmrig, RandomX/Monero reference and pool protocol; ten issues filed (#64–#73)
+
+**Request / Goal**
+
+User asked for a survey of xmrig, the reference Monero/RandomX implementations and Monero's docs and pool-protocol references for anything new worth implementing, then GitHub issues for what survives, then the issues worked. This entry records the survey and the issues filed. **No code has changed. #64–#73 are open and unworked.**
+
+**Process**
+
+- A new agent, `.claude/agents/upstream-researcher.md`, was added on this branch. It did not register mid-session: spawning it by name returned "Agent type 'upstream-researcher' not found". Three general-purpose Sonnet subagents were briefed to follow that file's method instead: primary sources only; clone, never build; grep `AUDIT.md` and open issues before claiming novelty; cite MinerTim `file:line`; return a ranked table with an evidence class per row. Subagent token use: 157,043 / 152,082 / 137,586.
+- Pinned sources: xmrig v6.27.0 (`be97bc8f`, released 2026-11-23); `tevador/RandomX` master `9d3e606`; `monero-project/monero` master `41d83c8`; `xmrig-proxy` `e4537ea7`, `p2pool` `0fbec271`, `nodejs-pool` `8b1d7144`, `monero-pool` `db16e73f`. The survey covers those commits and nothing later.
+- Monero mainnet is still on hard-fork version 16 at `41d83c8` (`src/hardforks/hardforks.cpp`). RandomX v2 is still blocked, consistent with RESEARCH-02. RX2-01 stays dormant; no change.
+
+**Issues filed**
+
+- **#64 — multi-pin TLS fingerprint.** Live check on 2026-12-09: `pool.supportxmr.com` resolves to `15.235.234.128`, `.199` and `.220`, and each serves a different self-signed certificate (`O=go-crypto-pool`, `CN=:4444`, notAfter 2027-11-07; SHA-256 `AC:10:BF…B4:A3`, `D7:DB:F9…D7:FA`, `7A:E7:CA…97:F7`). A single pinned fingerprint can match at most one of the three. The `CN=mining.pool` record in `mining.conf.example` and in the earlier AUDIT entry is stale.
+- **#65 — explicit TLS selection via a `stratum+tcp`/`stratum+ssl` scheme.** `pool_connection.rs:294` `TLS_PORTS` treats 3333 as TLS. `supportxmr:3333` is plaintext: `nc` sent `keepalived` and got `{"result":"KEEPALIVED"}`. The same scheme question applies to P2Pool.
+- **#66 — NiceHash nonce byte 42.** `miner.rs:969-974` `write_nonce_le` overwrites byte 42 of the blob. Filed as a question of how NiceHash-style pools expect the nonce placed; no defect is claimed.
+- **#67 — refuse jobs whose algo is not `rx/0`.** `pool_connection.rs:1556-1573` `parse_job` ignores the job's algo field.
+- **#68 — dataset build: precompute superscalar reciprocals and prefetch the mix block.** `superscalar.rs:699` calls `randomx_reciprocal` once per `IMUL_RCP`.
+- **#69 — two datasets resident during a seed change.** The issue records that the new dataset is fetched before the old one is reinitialised (`miner.rs:650-653`, read by the lead).
+- **#70 — JIT `ldnp` + `pldl1strm` A/B (xmrig #3820).** MinerTim's `compiler.rs:959-974` emits eight `ldr` and a `prfm PLDL1KEEP`. xmrig PR #3820 (merged 2026-05-25) emits `prfm pldl1strm` and four `ldnp` (`jit_compiler_a64_static.S` L303-324 in v6.27.0). Upstream's baseline was `ldp` + `pldl2strm`, not MinerTim's `ldr` + `pldl1keep`, so the +8% (M4 base) and +22% (M1 Air) figures stated in the PR #3820 description, which upstream measured against its own `ldp` baseline (dev `7eadfdc9`), do not transfer. An A/B on this hardware is required before any change.
+- **#71 — `ISUB_R` imm `0x80000000` regression test (RandomX #326).** MinerTim is not affected: the lead reproduced the vector `78af2a18…4435a8`. The issue exists to pin that behaviour with a test.
+- **#72 — failover pools.**
+- **#73 — configurable pass and rig-id.** The pass is hard-coded as `x` (`pool_connection.rs:600-605`).
+
+**Considered and rejected (no issue filed)**
+
+- Group-E BIF: about 0.9% upstream on M1 Pro, below the bench floor, and its mask coupling carries a wrong-hash risk.
+- xmrig #3845 cache invalidation: already equivalent in MinerTim (`memory.rs:87-90`).
+- xmrig #3816 literal / `emitMovImmediate`: the same class of change as the `emit_mem_addr` that was reverted.
+- macOS huge pages: unavailable on Apple Silicon.
+- `next_seed_hash` prefetch: about 0.02% gain, and needs a second dataset.
+- Solo / daemon mode: out of scope.
+- 4-byte target rounding: excess of at most 2.4e-4.
+- Reconnecting on "Invalid job id": would worsen latency-driven rejects.
+- Light-mode fallback during dataset build.
+- Login `algo` sent as an array: cosmetic today.
+
+**Verification Performed**
+
+Recorded as the lead's results. The lead ran these and this entry did not re-run them.
+
+- Read every MinerTim line cited above.
+- Read xmrig v6.27.0 `jit_compiler_a64_static.S` L303-324 and confirmed PR #3820's merge date.
+- Live on 2026-12-09: resolved `pool.supportxmr.com`, fetched the TLS certificate from each of the three addresses, and sent `keepalived` to `supportxmr:3333` with `nc`.
+- Reproduced the `ISUB_R` vector `78af2a18…4435a8`.
+- Read `src/hardforks/hardforks.cpp` at `41d83c8`.
+
+**Files changed**
+
+- `.claude/agents/upstream-researcher.md` (new, untracked until committed)
+- `AUDIT.md` (this entry)
+- `tasks/RESEARCH-03.md` (new)
+- `tasks/README.md` (one line)
+- `CLAUDE.md` (Current task paragraph)
+
+**Review**
+
+Review: pending (pr-reviewer, Sonnet).
+
+**Not Established**
+
+- Nothing in #64–#73 is implemented, tested or measured. Each is a filed question or a candidate, not a result.
+- The +8% (M4) and +22% (M1 Air) gains are xmrig's own figures from the PR #3820 description, not measured here. The lead read that description directly (`gh pr view 3820 -R xmrig/xmrig`). Its benchmark method was not reproduced.
+- The three supportxmr certificates were observed on one day. Whether they rotate, and how often, is not known.
+- The `upstream-researcher` agent did not run as an agent. Its procedure was followed by briefed Sonnet subagents, and the lead re-checked only the cited lines and the items listed above.
+- The survey covers the pinned commits only. Upstream changes after those pins are not covered.
+- The stale `CN=mining.pool` record in `mining.conf.example` is not corrected in this change. It is tracked under #64.

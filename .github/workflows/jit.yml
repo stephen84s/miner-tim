@@ -79,9 +79,10 @@ jobs:
     name: jit-macos (aarch64 darwin, make verify-jit)
     # macos-15 is Apple Silicon (M1), 3 cores, 7 GB RAM. Pinned rather than
     # macos-latest: both the core count and the RAM are load-bearing here.
-    # Was macos-14 until 2026-12-09, when GitHub stopped accepting the label
-    # ("The configuration 'macos-14-arm64-us-default' is not supported") and
-    # this required check failed in 2 s on every PR (CI-04). macos-15 is the
+    # Was macos-14 until CI-04 (2026-12-09). GitHub stopped accepting the label
+    # ("The configuration 'macos-14-arm64-us-default' is not supported") at
+    # some point after the last green run on 2026-11-04; first seen failing in
+    # 2 s on 2026-12-08. macos-15 is the
     # same M1/3-core/7 GB class; it is announced deprecated from August 2027
     # and unsupported by 2027-11-29 (actions/runner-images#15456), so expect
     # to repeat this move to macos-26 before then.
@@ -108,7 +109,7 @@ jobs:
       RUST_TEST_THREADS: "3"
       # `.cargo/config.toml` sets `-C target-cpu=native` for aarch64-apple-darwin.
       # That is right for local mining but WRONG on a virtualised runner: on
-      # macos-14 and macos-15 `native` resolves to a CPU model whose *static* feature set
+      # macos-14 `native` resolved to a CPU model whose *static* feature set
       # omits aes/sha2/neon, and `ring` has a compile-time assertion that an
       # aarch64-apple target has them — so the build fails before a single test
       # runs (E0080, `_AARCH64_APPLE_TARGETS_EXPECTED_FEATURES`).
@@ -117,7 +118,9 @@ jobs:
       # rather than merging with them, so this is the override. apple-m1 is the
       # same choice `make dist` already makes for portable builds, and it
       # statically provides aes+neon+sha2. It does not affect what this job
-      # tests: the JIT is hand-emitted ARM64, not rustc codegen.
+      # tests: the JIT is hand-emitted ARM64, not rustc codegen. Not re-observed
+      # on macos-15 (same `Apple M1 (Virtual)` model): the override has been on
+      # there from the first run.
       RUSTFLAGS: "-C target-cpu=apple-m1"
     steps:
       - uses: actions/checkout@v4

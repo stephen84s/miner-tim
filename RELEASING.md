@@ -15,7 +15,7 @@ someone can find it and download nothing. Be precise about what that hides,
 though — **the tag is public the moment you push it.** The draft keeps the
 *empty release* out of view, not the tag.
 
-**Why the build is local.** CI runners can build it — `macos-14` is Apple
+**Why the build is local.** CI runners can build it — `macos-15` is Apple
 Silicon — but automating a release build needs a decision about reproducibility
 and about whether an unsigned CI-built binary should carry the project's name.
 Until that is made, `make dist` runs on your Mac. (On GitLab this was forced
@@ -165,9 +165,9 @@ codesign -s - minertim   # optional ad-hoc signing to avoid a Gatekeeper prompt
 
 ## Fully automated releases (optional, later)
 
-To have CI build **and** attach the macOS binary, add a `macos-14` job to
+To have CI build **and** attach the macOS binary, add a `macos-15` job to
 `release.yml` that runs `make dist` and `gh release upload`, then publishes. No
-self-hosted runner is needed — `macos-14` is free for public repositories, and
+self-hosted runner is needed — `macos-15` is free for public repositories, and
 an earlier version of this section asking for a self-hosted `macos-arm64` runner
 was left over from GitLab, where no macOS runner existed at any price.
 

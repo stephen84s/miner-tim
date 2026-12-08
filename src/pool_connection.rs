@@ -683,6 +683,16 @@ impl PoolConnection {
             if let Ok(mut sid) = self.session_id.lock() {
                 *sid = id.to_string();
             }
+            // #67: a login whose initial job names another algorithm is a
+            // failure, not a success with no job — the pool or port serves a
+            // different coin and nothing it sends can be mined correctly.
+            if let Some(job_data) = result.get("job")
+                && let Some(algo) = job_algo_unsupported(job_data)
+            {
+                return Err(format!(
+                    "pool offered algorithm {algo:?} at login; MinerTim mines rx/0 only"
+                ));
+            }
             log::info!("Login successful, session id: {}", id);
             if let Some(job_data) = result.get("job")
                 && let Some(job) = parse_job(job_data, self.generation.load(Ordering::SeqCst))
@@ -1223,6 +1233,17 @@ impl PoolConnection {
         // diagnostic at all, and stale work is exactly what looks like a JIT
         // fault from the share-reject side. Log it once per occurrence.
         if let Some(job_data) = job_params
+            && let Some(algo) = job_algo_unsupported(job_data)
+        {
+            log::error!(
+                "Pool sent a job for algorithm {algo:?}; MinerTim mines rx/0 (Monero) only, \
+                 so the job is refused and the previous job, if any, stays in force. \
+                 If this repeats, this pool or port serves a different coin — use an rx/0 port."
+            );
+        }
+
+        if let Some(job_data) = job_params
+            && job_algo_unsupported(job_data).is_none()
             && parse_job(job_data, self.generation.load(Ordering::SeqCst)).is_none()
         {
             log::warn!(
@@ -1604,9 +1625,27 @@ fn take_complete_lines(pending: &mut Vec<u8>) -> Result<Vec<String>, usize> {
     Ok(lines)
 }
 
+/// The RandomX variant this miner computes. A job naming any other algorithm
+/// must not be mined: the hash would be rx/0 regardless, every share would be
+/// wrong, and the share verifier cannot notice because both of its paths
+/// compute rx/0 too (#67). Absent `algo` means rx/0 (pools predating the
+/// extension). Aliases follow xmrig's Algorithm.cpp.
+fn job_algo_unsupported(data: &Value) -> Option<String> {
+    match data.get("algo") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if ["rx/0", "randomx/0", "randomx", "rx"]
+            .iter().any(|a| s.eq_ignore_ascii_case(a)) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(other) => Some(other.to_string()),
+    }
+}
+
 /// `generation` is mandatory, not defaulted: a forgotten stamp must be a
 /// compile error, not a value that silently refuses every share (#41).
 fn parse_job(data: &Value, generation: u64) -> Option<Job> {
+    if job_algo_unsupported(data).is_some() {
+        return None;
+    }
     let blob_hex = data.get("blob")?.as_str()?;
     let target_hex = data.get("target")?.as_str()?;
     let job_id = data.get("job_id")?.as_str()?.to_string();
@@ -1717,6 +1756,52 @@ mod tls_tests {
             let mut odd = good.clone();
             odd[field] = serde_json::json!("abc");
             assert!(parse_job(&odd, 0).is_none(), "an odd-length {field} must be declined");
+        }
+    }
+
+    /// #67: a job naming an algorithm other than rx/0 must be declined by
+    /// `parse_job` itself, so no caller can install it; absent/null `algo` and
+    /// xmrig's rx/0 aliases (any case) must still parse. A non-string `algo`
+    /// — including the array form the *login* sends — is not a valid job algo.
+    #[test]
+    fn job_algo_is_checked_and_aliases_accepted() {
+        let good = serde_json::json!({
+            "blob": "0f0f", "target": "ffffffff",
+            "job_id": "j1", "seed_hash": "abcd",
+        });
+        assert!(parse_job(&good, 0).is_some(), "absent algo must parse");
+        assert!(job_algo_unsupported(&good).is_none());
+
+        let accepted = [
+            serde_json::json!(null),
+            serde_json::json!("rx/0"),
+            serde_json::json!("RX/0"),
+            serde_json::json!("randomx"),
+            serde_json::json!("rx"),
+            serde_json::json!("randomx/0"),
+        ];
+        for algo in accepted {
+            let mut job = good.clone();
+            job["algo"] = algo.clone();
+            assert!(parse_job(&job, 0).is_some(), "algo {algo} must be accepted as rx/0");
+        }
+
+        let refused = [
+            serde_json::json!("rx/2"),
+            serde_json::json!("rx/wow"),
+            serde_json::json!("cn/r"),
+            serde_json::json!(""),
+            serde_json::json!(["rx/0"]),
+            serde_json::json!(0),
+        ];
+        for algo in refused {
+            let mut job = good.clone();
+            job["algo"] = algo.clone();
+            assert!(parse_job(&job, 0).is_none(), "#67: a job with algo {algo} must be declined");
+            assert!(
+                job_algo_unsupported(&job).is_some(),
+                "#67: algo {algo} must be reported unsupported"
+            );
         }
     }
 
@@ -4085,6 +4170,57 @@ mod tls_tests {
             "#77: login `algo` must be a JSON array (supportxmr rejects a string), got {algo}"
         );
         assert_eq!(algo, serde_json::json!(["rx/0"]));
+
+        let _ = server.join();
+    }
+
+    /// #67: a login whose initial job is for another algorithm must fail, and
+    /// that job must not be installed. The job is otherwise well-formed (it has
+    /// a `seed_hash`), so only the algo check stands between it and the miner.
+    #[test]
+    fn a_login_offering_a_non_rx0_job_fails() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap().to_string();
+
+        let server = thread::spawn(move || {
+            let mut held = Vec::new();
+            for (n, incoming) in listener.incoming().enumerate() {
+                let mut sock = match incoming {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                if n == 1 {
+                    let mut reader = BufReader::new(sock.try_clone().unwrap());
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("a login request line");
+                    let _ = sock.write_all(
+                        b"{\"id\":1,\"jsonrpc\":\"2.0\",\"error\":null,\"result\":\
+                          {\"id\":\"sess3\",\"job\":{\"blob\":\"00\",\"job_id\":\"j1\",\
+                          \"target\":\"ffffffff\",\"seed_hash\":\"00\",\"algo\":\"rx/2\"},\
+                          \"status\":\"OK\"}}\n",
+                    );
+                    let _ = sock.flush();
+                    thread::sleep(Duration::from_secs(1));
+                    return;
+                }
+                held.push(sock);
+            }
+        });
+
+        let conn = Arc::new(PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL));
+        conn.connect(&addr).expect("connect to the local listener (accept 0)");
+
+        let result = conn.relogin_as("4test");
+
+        match &result {
+            Err(e) => assert!(e.contains("rx/2"), "#67: the error must name the offered algo: {e}"),
+            Ok(()) => panic!("#67: a login offering an rx/2 job must fail"),
+        }
+        assert!(conn.get_work().is_none(), "#67: the rx/2 job must not be installed");
 
         let _ = server.join();
     }

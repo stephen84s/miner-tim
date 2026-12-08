@@ -47,7 +47,7 @@ fn main() {
         eprintln!("                    satisfy that — several Monero pools ship a self-signed");
         eprintln!("                    certificate named CN=mining.pool or CN=mining.proxy, which");
         eprintln!("                    fails on both trust and hostname. A pin still authenticates:");
-        eprintln!("                    it accepts that one certificate and rejects a substitute.");
+        eprintln!("                    it accepts only the pinned certificates and rejects a substitute.");
         eprintln!();
         eprintln!("                    Read a pool's fingerprint with:");
         eprintln!("                      openssl s_client -connect <host>:<port> -servername <host> \\");
@@ -56,8 +56,9 @@ fn main() {
         eprintln!("                    Two caveats. You are trusting whatever you saw the first");
         eprintln!("                    time, so read it from a network you trust. And a pin breaks");
         eprintln!("                    when the pool renews — expected for Let's Encrypt pools,");
-        eprintln!("                    which rotate every ~90 days; self-signed pool certs");
-        eprintln!("                    typically never do.");
+        eprintln!("                    which rotate every ~90 days, and for some self-signed ones");
+        eprintln!("                    too (supportxmr's renew yearly). A pool behind several");
+        eprintln!("                    servers may need one pin per server.");
         eprintln!("  --native-loop on|off  Use the native-loop JIT (default: on). Also settable");
         eprintln!("                    via MINERTIM_NATIVE_LOOP=0/1. This is a fallback switch:");
         eprintln!("                    if shares start being rejected, turn it off and restart to");

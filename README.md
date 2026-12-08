@@ -116,9 +116,11 @@ It prints a line like `SHA256 Fingerprint=A1:B2:C3:...`. Copy **only the hex
 after the `=`** — the colons can stay, but the `SHA256 Fingerprint=` label is not
 part of the value.
 
-Read it for the pool you actually use. A fingerprint names **one specific
-certificate**, so a value copied from documentation belongs to a different pool
-and will fail — which is pinning working, but it wastes your time.
+Read it yourself, for the pool and servers you actually connect to. A
+fingerprint names **one specific certificate**. The supportxmr values above were
+correct on 2026-12-09, but they are only a cross-check: your region's DNS may
+send you to other servers, and the certificates expire in November 2027. A value
+that doesn't match is pinning working, not a bug.
 
 This is genuinely safer than turning checking off, which is what miners usually
 do here. Pinning still catches an impostor: whoever they are, their certificate

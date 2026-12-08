@@ -41,8 +41,10 @@ TLS_FINGERPRINT=         # blank = verify the pool's certificate normally
 A note on that first line: `pool.supportxmr.com` presents self-signed
 certificates (three different ones, as of December 2026), so it needs
 `TLS_FINGERPRINT` set to all of them — see
-[Connecting securely to a pool](#connecting-securely-to-a-pool). A pool with an
-ordinary certificate needs nothing extra.
+[Connecting securely to a pool](#connecting-securely-to-a-pool). The pins get
+you through TLS; logging in also needs a MinerTim that sends `algo` as a list,
+which supportxmr's new pool software insists on (fixed in #77; earlier builds
+are refused at login). A pool with an ordinary certificate needs nothing extra.
 
 You can override any of them on the command line:
 

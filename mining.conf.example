@@ -4,8 +4,9 @@
 
 # NOTE: as surveyed 2026-12-09 this pool presents self-signed certificates —
 # three different ones, from three servers behind one name — so it needs
-# TLS_FINGERPRINT set to all of them; see the bottom of this file. A pool with
-# an ordinary certificate needs no extra configuration.
+# TLS_FINGERPRINT set to all of them; see the bottom of this file. It also
+# refuses logins from MinerTim builds before the #77 fix (algo sent as a list).
+# A pool with an ordinary certificate needs no extra configuration.
 POOL=pool.supportxmr.com:443
 WALLET=YOUR_WALLET_ADDRESS_HERE
 # THREADS: leave unset to auto-detect performance cores.

@@ -23,7 +23,8 @@ fn main() {
         eprintln!("Examples:");
         eprintln!("  {} pool.supportxmr.com:443 4...address 4", args[0]);
         eprintln!("  {} pool.hashvault.pro:443 4...address --donate-level 1", args[0]);
-        eprintln!("  {} pool.supportxmr.com:443 4...address --tls-fingerprint a1b2...  # self-signed pool", args[0]);
+        eprintln!("  {} pool.hashvault.pro:443 4...address --tls-fingerprint a1b2...  # self-signed pool", args[0]);
+        eprintln!("  {} pool.supportxmr.com:443 4...address --tls-fingerprint a1b2...,c3d4...,e5f6...  # one pin per server", args[0]);
         eprintln!();
         eprintln!("Arguments:");
         eprintln!("  pool:port    Mining pool address with port (TLS auto-detected)");
@@ -57,7 +58,7 @@ fn main() {
         eprintln!("                    time, so read it from a network you trust. And a pin breaks");
         eprintln!("                    when the pool renews — expected for Let's Encrypt pools,");
         eprintln!("                    which rotate every ~90 days, and for some self-signed ones");
-        eprintln!("                    too (supportxmr's renew yearly). A pool behind several");
+        eprintln!("                    too (supportxmr's are valid one year). A pool behind several");
         eprintln!("                    servers may need one pin per server.");
         eprintln!("  --native-loop on|off  Use the native-loop JIT (default: on). Also settable");
         eprintln!("                    via MINERTIM_NATIVE_LOOP=0/1. This is a fallback switch:");
@@ -311,7 +312,7 @@ fn parse_donate_level(args: &[String]) -> u8 {
     donate::clamp_level(level)
 }
 
-/// Parse `--tls-fingerprint <hex>`, falling back to `MINERTIM_TLS_FINGERPRINT`.
+/// Parse `--tls-fingerprint <hex>[,<hex>...]`, falling back to `MINERTIM_TLS_FINGERPRINT`.
 ///
 /// Returns `Err` on a malformed value rather than ignoring it. A pin is a
 /// security control the operator deliberately asked for: silently dropping an
@@ -730,7 +731,14 @@ mod tests {
         );
         // The environment variable takes the same list.
         let got = parse_tls_fingerprint_with(&argv(&[]), Some(&list)).unwrap();
-        assert_eq!(got.map(|p| p.len()), Some(2));
+        assert_eq!(
+            got,
+            Some(vec![
+                parse_cert_fingerprint(FP).unwrap(),
+                parse_cert_fingerprint(FP2).unwrap(),
+            ]),
+            "both pins from the environment, in order"
+        );
     }
 
     #[test]

@@ -155,8 +155,9 @@ fn server_verifier(pins: Option<CertPins>) -> Arc<dyn ServerCertVerifier> {
 /// `gulf.moneroocean.stream:20128` both present *self-signed* certificates whose
 /// subject is the stock `C=IT, ST=Pool, L=Daemon, O=Mining Pool` shipped with pool
 /// daemon software, named `CN=mining.pool` / `CN=mining.proxy` — so they fail on both
-/// trust chain and hostname, and are valid for a century so they never rotate.
-/// (supportxmr has since changed: see the pin-list paragraph below.)
+/// trust chain and hostname, and were valid for a century. supportxmr has since
+/// moved to new pool software whose certificates are valid for one year (to
+/// November 2027), so "self-signed" no longer implies "never rotates".
 /// `monerohash.com:9999` is the opposite case: a genuine Let's Encrypt
 /// certificate for the right host that had simply expired.
 ///
@@ -199,11 +200,13 @@ impl ServerCertVerifier for PinnedCertVerifier {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::General(format!(
-                "pool certificate does not match the pinned fingerprint.\n                   expected: {}\n                   presented: {}\n                   The pool may have renewed its certificate — re-read it with \
-                 `openssl s_client -connect <host>:<port> -servername <host> </dev/null \
-                 | openssl x509 -noout -fingerprint -sha256` and update \
+                "pool certificate matches none of the pinned fingerprints.\n                   expected (any of): {}\n                   presented: {}\n                   The pool may have renewed its certificate, or this name may lead \
+                 to a server you have not pinned. Re-read EVERY server's certificate — \
+                 `dig +short <host>`, then for each address `openssl s_client -connect \
+                 <ip>:<port> -servername <host> </dev/null | openssl x509 -noout \
+                 -fingerprint -sha256` — and pin all of them, comma-separated, in \
                  --tls-fingerprint. If you did not expect a change, treat this as a \
-                 possible interception and do not simply overwrite the pin.",
+                 possible interception and do not simply overwrite the pins.",
                 self.expected.iter().map(|e| hex_encode(e)).collect::<Vec<_>>().join(", "),
                 hex_encode(actual.as_ref()),
             )))
@@ -2640,7 +2643,7 @@ mod tls_tests {
         assert!(result.is_err(), "a non-matching certificate must be rejected");
         let msg = format!("{}", result.unwrap_err());
         assert!(
-            msg.contains("pinned fingerprint"),
+            msg.contains("pinned fingerprints"),
             "the error should say why it failed, got: {msg}"
         );
     }
@@ -2773,6 +2776,24 @@ mod tls_tests {
         assert!(
             msg.contains(SAMPLE) && msg.contains(&other_sample('0')),
             "the error must list every expected pin, got: {msg}"
+        );
+    }
+
+    /// Review F3 (SEC-04): every other "wrong" pin in this suite differs from
+    /// the real digest in its first bytes, so a comparison that checked only a
+    /// prefix (`e[..4] == actual[..4]`) passed the whole suite. This pin is the
+    /// real digest with only its LAST byte changed.
+    #[test]
+    fn a_pin_differing_only_in_its_last_byte_is_rejected() {
+        let der = [1u8, 2, 3];
+        let mut near: CertFingerprint = ring::digest::digest(&ring::digest::SHA256, &der)
+            .as_ref()
+            .try_into()
+            .unwrap();
+        near[31] ^= 0x01;
+        assert!(
+            verify_with_pins(vec![near], &der).is_err(),
+            "a pin equal to the digest in 31 of 32 bytes must not match"
         );
     }
 

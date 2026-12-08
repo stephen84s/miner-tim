@@ -2,7 +2,8 @@
 
 *Not an agent. Reference material every agent in this directory reads — the
 reviewers (`jit-reviewer`, `ci-reviewer`, `pr-reviewer`) and the implementers
-(`rust-implementer`, `audit-writer`, `break-tester`) alike. Keep the lessons here; keep each
+(`rust-implementer`, `audit-writer`, `break-tester`) and the scout
+(`upstream-researcher`) alike. Keep the lessons here; keep each
 agent's file about its own scope.*
 
 **You do not load `CLAUDE.md`.** Every agent here runs with `omitClaudeMd: true`, so neither the project `CLAUDE.md` nor the user's `~/.claude/CLAUDE.md` is in your context. What you need is in this file, your agent file and your brief. If your brief cites a rule "in CLAUDE.md" without restating it, `grep -n` it in `CLAUDE.md` and read that passage instead of guessing, and say in your report that the brief relied on it.

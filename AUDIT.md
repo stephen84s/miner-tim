@@ -8379,7 +8379,7 @@ User asked for a survey of xmrig, the reference Monero/RandomX implementations a
 
 **Process**
 
-- A new agent, `.claude/agents/upstream-researcher.md`, was added on this branch. It did not register mid-session: spawning it by name returned "Agent type 'upstream-researcher' not found". Three general-purpose Sonnet subagents were briefed to follow that file's method instead: primary sources only; clone, never build; grep `AUDIT.md` and open issues before claiming novelty; cite MinerTim `file:line`; return a ranked table with an evidence class per row. Subagent token use: 157,043 / 152,082 / 137,586.
+- A new agent, `.claude/agents/upstream-researcher.md`, was added on this branch. It did not register mid-session: spawning it by name returned "Agent type 'upstream-researcher' not found". Three general-purpose Sonnet subagents were briefed to follow that file's method instead. **That is a deviation** from the rule "use a specialised agent, never a general-purpose one": the specialised definition existed but could not be loaded until a new session, and the file itself has therefore never run as an agent. Method given to them: primary sources only; clone, never build; grep `AUDIT.md` and open issues before claiming novelty; cite MinerTim `file:line`; return a ranked table with an evidence class per row. Subagent token use: 157,043 / 152,082 / 137,586.
 - Pinned sources: xmrig v6.27.0 (`be97bc8f`, released 2026-11-23); `tevador/RandomX` master `9d3e606`; `monero-project/monero` master `41d83c8`; `xmrig-proxy` `e4537ea7`, `p2pool` `0fbec271`, `nodejs-pool` `8b1d7144`, `monero-pool` `db16e73f`. The survey covers those commits and nothing later.
 - Monero mainnet is still on hard-fork version 16 at `41d83c8` (`src/hardforks/hardforks.cpp`). RandomX v2 is still blocked, consistent with RESEARCH-02. RX2-01 stays dormant; no change.
 
@@ -8387,24 +8387,24 @@ User asked for a survey of xmrig, the reference Monero/RandomX implementations a
 
 - **#64 — multi-pin TLS fingerprint.** Live check on 2026-12-09: `pool.supportxmr.com` resolves to `15.235.234.128`, `.199` and `.220`, and each serves a different self-signed certificate (`O=go-crypto-pool`, `CN=:4444`, notAfter 2027-11-07; SHA-256 `AC:10:BF…B4:A3`, `D7:DB:F9…D7:FA`, `7A:E7:CA…97:F7`). A single pinned fingerprint can match at most one of the three. The `CN=mining.pool` record in `mining.conf.example` and in the earlier AUDIT entry is stale.
 - **#65 — explicit TLS selection via a `stratum+tcp`/`stratum+ssl` scheme.** `pool_connection.rs:294` `TLS_PORTS` treats 3333 as TLS. `supportxmr:3333` is plaintext: `nc` sent `keepalived` and got `{"result":"KEEPALIVED"}`. The same scheme question applies to P2Pool.
-- **#66 — NiceHash nonce byte 42.** `miner.rs:969-974` `write_nonce_le` overwrites byte 42 of the blob. Filed as a question of how NiceHash-style pools expect the nonce placed; no defect is claimed.
+- **#66 — NiceHash nonce byte 42.** `miner.rs:969-974` `write_nonce_le` overwrites byte 42 of the blob. The issue claims that behind xmrig-proxy's default nicehash mode, which reserves byte 42 per miner starting at a random index, about 255 of every 256 sessions would have nearly every share rejected ("Invalid nonce; is miner not compatible with NiceHash?"). That claim rests on reading xmrig-proxy's source (`NonceStorage.cpp:37`, `Miner.cpp:258-261`); it was not reproduced against a running proxy.
 - **#67 — refuse jobs whose algo is not `rx/0`.** `pool_connection.rs:1556-1573` `parse_job` ignores the job's algo field.
 - **#68 — dataset build: precompute superscalar reciprocals and prefetch the mix block.** `superscalar.rs:699` calls `randomx_reciprocal` once per `IMUL_RCP`.
 - **#69 — two datasets resident during a seed change.** The issue records that the new dataset is fetched before the old one is reinitialised (`miner.rs:650-653`, read by the lead).
 - **#70 — JIT `ldnp` + `pldl1strm` A/B (xmrig #3820).** MinerTim's `compiler.rs:959-974` emits eight `ldr` and a `prfm PLDL1KEEP`. xmrig PR #3820 (merged 2026-05-25) emits `prfm pldl1strm` and four `ldnp` (`jit_compiler_a64_static.S` L303-324 in v6.27.0). Upstream's baseline was `ldp` + `pldl2strm`, not MinerTim's `ldr` + `pldl1keep`, so the +8% (M4 base) and +22% (M1 Air) figures stated in the PR #3820 description, which upstream measured against its own `ldp` baseline (dev `7eadfdc9`), do not transfer. An A/B on this hardware is required before any change.
-- **#71 — `ISUB_R` imm `0x80000000` regression test (RandomX #326).** MinerTim is not affected: the lead reproduced the vector `78af2a18…4435a8`. The issue exists to pin that behaviour with a test.
+- **#71 — `ISUB_R` imm `0x80000000` regression test (RandomX #326).** MinerTim is not affected on the **body JIT**: the research subagent ran the vector `78af2a18…4435a8` in light mode, which takes the body JIT on aarch64, and it matched. That the **native loop** is also unaffected rests on code reading only (`emit_isub_r` has no negation, and the native loop emits through the same `emit_body`), not on a run. The issue exists to pin both with a test.
 - **#72 — failover pools.**
 - **#73 — configurable pass and rig-id.** The pass is hard-coded as `x` (`pool_connection.rs:600-605`).
 
 **Considered and rejected (no issue filed)**
 
-- Group-E BIF: about 0.9% upstream on M1 Pro, below the bench floor, and its mask coupling carries a wrong-hash risk.
+- Group-E BIF: about 0.9% on M1 Pro as stated in tevador/RandomX `9fbab82`'s commit message and quoted in xmrig #3805 (measured upstream, vector layout; not measured here), below the bench floor, and its mask coupling carries a wrong-hash risk.
 - xmrig #3845 cache invalidation: already equivalent in MinerTim (`memory.rs:87-90`).
 - xmrig #3816 literal / `emitMovImmediate`: the same class of change as the `emit_mem_addr` that was reverted.
 - macOS huge pages: unavailable on Apple Silicon.
-- `next_seed_hash` prefetch: about 0.02% gain, and needs a second dataset.
+- `next_seed_hash` prefetch: about 0.02% gain (derived: a ~46 s build saved once per ~2.8-day seed epoch, 46 s / 241,920 s), and needs a second dataset.
 - Solo / daemon mode: out of scope.
-- 4-byte target rounding: excess of at most 2.4e-4.
+- 4-byte target rounding: excess acceptance of at most 2.4e-4 of shares at difficulty 4M (derived by the research subagent from `MAX64/d` against the truncated 32-bit compare; not re-derived by the lead).
 - Reconnecting on "Invalid job id": would worsen latency-driven rejects.
 - Light-mode fallback during dataset build.
 - Login `algo` sent as an array: cosmetic today.
@@ -8421,7 +8421,7 @@ Recorded as the lead's results. The lead ran these and this entry did not re-run
 
 **Files changed**
 
-- `.claude/agents/upstream-researcher.md` (new, untracked until committed)
+- `.claude/agents/upstream-researcher.md` (new)
 - `AUDIT.md` (this entry)
 - `tasks/RESEARCH-03.md` (new)
 - `tasks/README.md` (one line)
@@ -8429,7 +8429,7 @@ Recorded as the lead's results. The lead ran these and this entry did not re-run
 
 **Review**
 
-Review: pending (pr-reviewer, Sonnet).
+**Review (Sonnet, `pr-reviewer`, round 1): mergeable after minor fixes; 0 false positives.** Predictions sealed before spawning: the placeholder review paragraph (excluded from the brief), an off-by-a-few `file:line`, the agent lists not naming the new agent, and mergeable. **Found:** F4 (the agent lists in `_shared-context.md` and `CLAUDE.md` omitted `upstream-researcher`; predicted) and a one-line-short `miner.rs:650-653` range (predicted, nit). Unpredicted and correct: **F1**, the required `audit` check failing repo-wide on nine RustSec advisories, plus `jit-macos` cancelled in 2 s. The lead traced the cancellation to GitHub retiring the `macos-14` label, and both are fixed in CI-04 (#75), which must merge first. Also F2 (#66's claim was understated here), F5 (the general-purpose fallback was not called a deviation), F6 (#71's "not affected" was run on the body JIT only), F8 (unsourced rejected-list figures) and F3 (nit: "fabricated" overstated what RESEARCH-02 established). All of these are fixed in this entry and in the agent file, which now also runs `cargo audit`. **Missed:** nothing known yet. Ledger `REVIEW_PR74.md`, commit `c92356e` on branch `research-03`, removed before merge.
 
 **Not Established**
 

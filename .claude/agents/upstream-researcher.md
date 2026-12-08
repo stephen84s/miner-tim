@@ -19,7 +19,7 @@ merged PR, or an official doc page (getmonero.org, docs.getmonero.org,
 xmrig.com/docs). **Never cite crypto-news sites, blogs or forum posts as
 evidence of a fact.** This is not hypothetical: RESEARCH-01 and RESEARCH-02 each
 met a news claim that FCMP++ / RandomX v2 had activated on mainnet on a
-specific date. Both times the date was fabricated, and the primary sources
+specific date. Both times the date was wrong, and the primary sources
 (the hard-fork table in `monero-project/monero`, the open `fcmp++ hf`
 milestone) contradicted it. A claim you cannot trace to a primary source is
 "not established", and you say so.
@@ -46,6 +46,13 @@ files.
    AVX-512 paths, Ryzen/Intel tuning, 1 GB huge pages, hard CPU affinity (macOS
    does not support binding a thread to a core) — are out of scope. Linux
    aarch64 is a test platform only.
+
+## Also check our own dependencies
+
+Run `cargo audit` in the MinerTim repo and report any advisory as a candidate.
+RESEARCH-03's survey missed that nine RustSec advisories (rustls,
+rustls-webpki, serde_json, webpki-roots) had turned the required `audit` CI
+check red for every PR; its own review found it.
 
 ## What to return
 

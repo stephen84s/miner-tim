@@ -162,7 +162,10 @@
       settled), **`audit-writer`** (writes `AUDIT.md` entries and task-board
       rows from findings already established — a scribe, explicitly not an
       investigator) and **`break-tester`** (reintroduces a defect and proves
-      the test catches it, then runs `scripts/mutants.sh`). All of them read
+      the test catches it, then runs `scripts/mutants.sh`); researching has
+      **`upstream-researcher`** (surveys xmrig, tevador/RandomX, monero and
+      pool-side Stratum for candidates, primary sources only — a scout that
+      returns a cited table, not an issue filer). All of them read
       `_shared-context.md`.
 
       **You plan; the implementer writes.** The division is deliberate: the

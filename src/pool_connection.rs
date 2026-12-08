@@ -646,11 +646,15 @@ impl PoolConnection {
             *uw = wallet.to_string();
         }
 
+        // `algo` is an array, not a string (#77). supportxmr's go-crypto-pool
+        // backend (2026-12) unmarshals `algo` as `[]string` and rejects a
+        // string, failing every login. Every other pool probed accepts the
+        // array, which is also xmrig's form and xmrig-proxy's STRATUM_EXT spec.
         let params = serde_json::json!({
             "login": wallet,
             "pass": "x",
             "agent": concat!("MinerTim/", env!("CARGO_PKG_VERSION")),
-            "algo": "rx/0"
+            "algo": ["rx/0"]
         });
 
         let response = self.send_request("login", params)?;
@@ -4022,6 +4026,65 @@ mod tls_tests {
              mistaken for a rejection: {result:?}"
         );
         assert_eq!(*conn.session_id.lock().unwrap(), "sess3");
+
+        let _ = server.join();
+    }
+
+    /// #77: the login request must carry `algo` as a JSON array. supportxmr's
+    /// go-crypto-pool backend rejects a string with "cannot unmarshal string
+    /// into Go struct field LoginRequest.algo of type []string", failing every
+    /// login. The server here captures what the miner actually sent on the wire.
+    #[test]
+    fn login_sends_algo_as_an_array() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap().to_string();
+        let (tx, rx) = mpsc::channel::<Value>();
+
+        let server = thread::spawn(move || {
+            let mut held = Vec::new();
+            for (n, incoming) in listener.incoming().enumerate() {
+                let mut sock = match incoming {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                if n == 1 {
+                    let mut reader = BufReader::new(sock.try_clone().unwrap());
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("a login request line");
+                    let req: Value = serde_json::from_str(&line).expect("login request is JSON");
+                    let _ = tx.send(req["params"]["algo"].clone());
+                    let _ = sock.write_all(
+                        b"{\"id\":1,\"jsonrpc\":\"2.0\",\"error\":null,\"result\":\
+                          {\"id\":\"sess3\",\"job\":{\"blob\":\"00\",\"job_id\":\"j1\",\
+                          \"target\":\"ffffffff\"},\"status\":\"OK\"}}\n",
+                    );
+                    let _ = sock.flush();
+                    thread::sleep(Duration::from_secs(1));
+                    return;
+                }
+                held.push(sock);
+            }
+        });
+
+        let conn = Arc::new(PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL));
+        conn.connect(&addr).expect("connect to the local listener (accept 0)");
+
+        let result = conn.relogin_as("4test");
+        assert!(result.is_ok(), "the login must succeed: {result:?}");
+
+        let algo = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the server must have received a login request");
+        assert!(
+            algo.is_array(),
+            "#77: login `algo` must be a JSON array (supportxmr rejects a string), got {algo}"
+        );
+        assert_eq!(algo, serde_json::json!(["rx/0"]));
 
         let _ = server.join();
     }

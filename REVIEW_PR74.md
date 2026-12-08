@@ -8,7 +8,8 @@ Base check: `git fetch origin`; `merge-base HEAD origin/main` = `88f0804` = `ori
 Diff touches only `.claude/agents/upstream-researcher.md` (new), `AUDIT.md` (appended entry), `CLAUDE.md`
 (Current task), `tasks/README.md`, `tasks/RESEARCH-03.md`. No `src/`, `benches/`, `.github/`, `Makefile`,
 `scripts/`. Nothing to hand to `jit-reviewer` or `ci-reviewer`. (#70 proposes a JIT change; it is an issue,
-not code, so not handed off.)
+not code, so not handed off. The entry quotes speed-up figures (+8%, +22%, 0.9%, 0.02%), all attributed to
+upstream or inference; none is claimed for MinerTim, so the `jit-reviewer` speed-up trigger does not apply.)
 
 ## Coverage ledger
 
@@ -52,28 +53,22 @@ AUDIT house format: `### ID (date): title`, then **Request / Goal**, **Verificat
 
 ## Findings
 
-### F1 — major (merge gate): two required checks are red on PR #74, and the cause is upstream security fixes the survey did not report
+### F1 — merge-gate status (outside the severity ladder; not a defect in this diff)
 
-`gh api …/branches/main/protection/required_status_checks` lists `audit (cargo-audit / RustSec)` and
-`jit-macos` as required. On PR #74: `audit` = FAILURE, `jit-macos` = CANCELLED (2 s), `jit-linux-arm` still
-in progress at review time. The `audit` log (run 48154068759): **"9 vulnerabilities found!"** —
-`rustls` RUSTSEC-2026-0346/0347/0348/0349 (fix: >=0.23.46), `rustls-webpki` RUSTSEC-2026-0382,
+Required checks (`gh api …/branches/main/protection/required_status_checks`) include `audit` and both JIT
+jobs. On PR #74, re-queried at hand-back: `audit` = FAIL, `jit-macos` = FAIL/cancelled after 2 s,
+`jit-linux-arm` = still pending. The `audit` log (run 48154068759): "9 vulnerabilities found!" —
+`rustls` RUSTSEC-2026-0346/0347/0348/0349 (fix >=0.23.46), `rustls-webpki` RUSTSEC-2026-0382,
 `serde_json` RUSTSEC-2026-0649/0650/0659, `webpki-roots` RUSTSEC-2026-0381.
 
-This PR did not cause them (no `Cargo.lock` change; they are against `main`'s lockfile), so it is not a
-defect in the diff. But:
-- The PR cannot merge under branch protection while `audit` is red, without an admin bypass that the
-  record would then have to explain.
-- **It is a miss of the survey itself.** The task was "anything new upstream worth implementing"; the
-  upstream TLS stack MinerTim depends on shipped security fixes, and `rustls` is exactly the code that
-  verifies pool certificates (the #64/#65 subject). Neither the AUDIT entry, the task file, the ten issues,
-  nor the "Considered and rejected" list mentions them. `gh issue list --state all --search RUSTSEC`
-  returns nothing, so no issue tracks them.
-- The `upstream-researcher` agent's source list (xmrig, RandomX, monero, Stratum) has no dependency
-  advisories in it, so the agent as written would miss this again. Suggest adding "`cargo audit` /
-  RustSec advisories against `Cargo.lock`" to its sources.
-- `jit-macos` cancelled after 2 s is likely runner-side, but a required check that did not run is not
-  green; re-run before merge.
+This is **repo-wide, not caused by this diff**: no `Cargo.lock` change here; the last green `ci.yml` runs
+are 2026-10-04 (#62 and earlier); CI does not run on push to `main`; and Dependabot PR **#63** (rustls
+0.23.45 → 0.23.46, OPEN) also failed `ci.yml` on 2026-11-04. Every open PR is blocked until a dependency
+bump lands. Separate task, not this PR's.
+
+Suggestion only (not graded as a miss, since RustSec was outside the survey's stated scope):
+`upstream-researcher.md`'s source list could include `cargo audit` / RustSec against `Cargo.lock`, since
+`rustls` is the code behind #64/#65.
 
 ### F2 — minor (audit accuracy): AUDIT mischaracterises #66 as "no defect is claimed"
 
@@ -84,13 +79,11 @@ cites `NonceStorage.cpp:37` / `Miner.cpp:258-261`, and specifies a fix with acce
 issue overclaims (if unverified) or the AUDIT entry understates. AUDIT is authoritative, so it should
 match the issue, and say whether the 255/256 claim was checked by the lead or is the subagent's inference.
 
-### F3 — minor (agent file accuracy): "Both times the date was fabricated" overstates what AUDIT established
+### F3 — nit (agent file wording): "Both times the date was fabricated"
 
-`upstream-researcher.md`: "RESEARCH-01 and RESEARCH-02 each met a news claim … Both times the date was
-fabricated". RESEARCH-02's own **Not Established** (`AUDIT.md:8215`) says the cause of the May-2026
-misreporting — "confusion with the audit window, a testnet/stressnet milestone, or pure fabrication" — was
-"flagged as a pattern, not root-caused". The agent file, whose whole point is "don't promote what isn't
-established", promotes an unestablished cause to fact. Suggest "Both times the date was wrong".
+Echoes RESEARCH-02's own body (`AUDIT.md:8199`: "with a different fabricated date"), but RESEARCH-02's
+Not Established (`AUDIT.md:8215`) leaves the cause unresolved. "Wrong" would be safer than "fabricated".
+Wording only.
 
 ### F4 — minor (agent lists not updated): two enumerations of agents omit `upstream-researcher`
 
@@ -118,6 +111,13 @@ AUDIT: "MinerTim is not affected: the lead reproduced the vector." Issue #71 say
 `emit_isub_r` is shared via `emit_body`, the conclusion holds **by reading**, not by the run. The entry
 should say which path the run covered and that the native-loop half rests on code reading.
 
+### F8 — minor (audit accuracy): numbers in the rejected list have no source or evidence class
+
+- "Group-E BIF: about 0.9% upstream on M1 Pro" — no PR, commit or link.
+- "`next_seed_hash` prefetch: about 0.02% gain" — not said whether measured or reasoned.
+- "4-byte target rounding: excess of at most 2.4e-4" — looks derived (arithmetic); should say so.
+Cite each or mark it *inferred*, using the agent file's own evidence classes.
+
 ### F7 — note (process): no prior prediction of review findings
 
 `CLAUDE.md:244-246` requires expected findings written down before the review is spawned. Neither the
@@ -138,11 +138,14 @@ exists elsewhere when filling the Review paragraph.
 - The `ISUB_R` vector reproduction: not re-run.
 - Subagent token counts: no source available.
 - The issue bodies' own upstream line citations (p2pool, xmrig-proxy, nodejs-pool, monero `rx-slow-hash.c`) beyond those the AUDIT entry itself repeats.
+- The 0.9% (Group-E BIF) and 0.02% (`next_seed_hash` prefetch) figures: no source found to check.
 - Whether `jit-linux-arm` passes (in progress at review time) and why `jit-macos` cancelled.
 
 ## Verdict
 
-**Not mergeable as-is**, for one reason outside the diff and fixable without touching it: the required
-`audit` check is red (F1) and `jit-macos` did not run. No defect in the diff itself is above minor.
-Fix F2-F6 in the record and decide how to handle the RustSec advisories (a dependency-bump PR first, then
-rebase this one; or file an issue and record the bypass). With CI green and F2-F4 addressed, mergeable.
+**Diff: mergeable once F2, F4, F6 and F8 are fixed in the record** (F5 recommended). Nothing in the diff is
+above minor.
+
+**Merge: currently blocked by required checks** — `audit` red on `main`'s lockfile (repo-wide, see #63),
+`jit-macos` cancelled, `jit-linux-arm` pending. Not caused by this diff; land a dependency bump, rebase,
+re-run.

@@ -38,7 +38,7 @@ comma handling, see 3.)
 
 ## Findings
 
-### F1 — MAJOR: with all three pins, MinerTim still cannot mine on supportxmr:443 — the pool rejects its login
+### F1 — MAJOR (pre-existing, out of diff, non-blocking for this branch): with all three pins, MinerTim still cannot mine on supportxmr:443 — the pool rejects its login
 
 Live, 2026-12-09, debug build of this branch HEAD, `<ip>:443 <wallet> 1
 --tls-fingerprint <all three>` against each of .220/.128/.199: every one logs
@@ -65,7 +65,10 @@ saying #64's user-visible goal ("mine on supportxmr:443") is met, and the README
 mining.conf.example wording added here ("needs TLS_FINGERPRINT set to all of them")
 reads as sufficient when it is not. Recommend: new issue (login `algo` must be an
 array, as XMRig sends), and either a one-line doc caveat here or land that fix
-first. Unverified beyond login: go-crypto-pool's job/submit/keepalive dialect —
+first. Donation rotations are affected too: `relogin_as` (pool_connection.rs
+~1161-1188) reconnects to the same address and calls the same `login`, so they hit
+the same rejection. The in-diff part of F1 is only the doc implication (minor
+accuracy). Unverified beyond login: go-crypto-pool's job/submit/keepalive dialect —
 I could not get MinerTim past login, so nothing downstream was exercised.
 
 ### F2 — MINOR: the mismatch error's remediation recipe defeats a pin list
@@ -166,19 +169,19 @@ reproduced 5 mutants, 3 caught / 2 unviable. Note what it does NOT cover: the
 verifier's accept-all mutant (`Ok(Default::default())`) is one of the two
 *unviable* ones, so cargo-mutants never tested accept-all — only hand M0 did; and
 `parse_tls_fingerprint_with` (the argv/env composition) is outside its regex.
-The implementer's "0 missed" is accurate but thin. (`mutants.out/` left behind,
-gitignored.)
+The implementer's "0 missed" is accurate but thin. (`mutants.out/` removed after the run.)
 
 ## Verdict
 
-The pin-list code is correct and fail-closed: no path found by which a configured
-list accepts a certificate outside it or silently degrades to "no pin", and the
-plaintext-port refusal still fires. Fingerprints are exact (live re-read). The code
-is **mergeable after F2–F5 are addressed or consciously deferred**; F3 is one test.
+**MERGEABLE — no blocker, no in-diff major.** The pin-list code is correct and
+fail-closed: no path found by which a configured list accepts a certificate
+outside it or silently degrades to "no pin"; the plaintext-port refusal still
+fires; fingerprints are exact (live re-read).
 
-But F1 must be surfaced before anyone records #64 as delivering "mine on
-supportxmr:443": it does not — supportxmr rejects MinerTim's login regardless of
-pins. Recommend filing it and adding a caveat to the docs this PR wrote.
+Recommended before merge: F2 (error recipe/pluralisation), F3 (one near-miss-pin
+test), and a one-line doc caveat for F1. Optional: F4, F6, nits. Hand-off, not a
+condition: Makefile:19 (ci-reviewer scope). F1 must be filed as its own issue and
+#64 must not be recorded as delivering "mine on supportxmr:443".
 
 Not verified: geo-DNS claim (only one vantage point; all three resolvers returned
 the HK CNAME); anything past login on go-crypto-pool; x86_64/Linux CI (no PR

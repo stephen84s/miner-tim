@@ -59,3 +59,4 @@ Newest last.
 - **[RESEARCH-02](RESEARCH-02.md)** — Recheck: RandomX v2 / FCMP++ still blocked on Monero mainnet. *(Completed)*
 - **[RELEASE-02](RELEASE-02.md)** — Cut and publish v0.1.3, the first-ever GitHub Release. *(Completed)*
 - **[DOC-05](DOC-05.md)** — Refresh README's "How fast is it" headline figures; delete stale committed log. *(Completed)*
+- **[CI-04](CI-04.md)** — Every pull request unblocked: `jit-macos` off retired `macos-14`; nine RustSec advisories cleared. *(Completed)*

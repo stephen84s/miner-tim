@@ -19,7 +19,7 @@
 #
 # It creates the release, it does NOT build the binary. On GitLab that was
 # forced: the shared runners were x86_64 Linux and physically could not produce
-# an aarch64-apple-darwin binary. GitHub's `macos-14` runner is Apple Silicon
+# an aarch64-apple-darwin binary. GitHub's `macos-15` runner is Apple Silicon
 # and *could* run `make dist` end to end. Automating it remains a real option
 # needing a decision about reproducibility and about whether an unsigned
 # CI-built binary should carry the project's name. Until then the build is

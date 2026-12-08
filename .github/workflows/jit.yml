@@ -13,7 +13,7 @@
 # step that swallows a status. A gate that reports without blocking is the
 # status quo (a human remembering to run `make verify-jit`) with extra steps.
 #
-#   jit-macos      macos-14, Apple Silicon — the shipping platform, the Darwin
+#   jit-macos      macos-15, Apple Silicon — the shipping platform, the Darwin
 #                  JitMemory path, run via the existing `make verify-jit`.
 #   jit-linux-arm  ubuntu-24.04-arm — native Linux aarch64, a second-OS
 #                  differential check on the same emitted ARM64.
@@ -77,9 +77,15 @@ jobs:
   # ---------------------------------------------------------------------------
   jit-macos:
     name: jit-macos (aarch64 darwin, make verify-jit)
-    # macos-14 is Apple Silicon (M1), 3 cores, 7 GB RAM. Pinned rather than
+    # macos-15 is Apple Silicon (M1), 3 cores, 7 GB RAM. Pinned rather than
     # macos-latest: both the core count and the RAM are load-bearing here.
-    runs-on: macos-14
+    # Was macos-14 until 2026-12-09, when GitHub stopped accepting the label
+    # ("The configuration 'macos-14-arm64-us-default' is not supported") and
+    # this required check failed in 2 s on every PR (CI-04). macos-15 is the
+    # same M1/3-core/7 GB class; it is announced deprecated from August 2027
+    # and unsupported by 2027-11-29 (actions/runner-images#15456), so expect
+    # to repeat this move to macos-26 before then.
+    runs-on: macos-15
     # The gate is ~185 s debug + ~46 s release on the maintainer's M2 Max, plus
     # two full builds. A 3-core M1 is materially slower; 120 min is head-room,
     # not an expectation.
@@ -102,7 +108,7 @@ jobs:
       RUST_TEST_THREADS: "3"
       # `.cargo/config.toml` sets `-C target-cpu=native` for aarch64-apple-darwin.
       # That is right for local mining but WRONG on a virtualised runner: on
-      # macos-14 `native` resolves to a CPU model whose *static* feature set
+      # macos-14 and macos-15 `native` resolves to a CPU model whose *static* feature set
       # omits aes/sha2/neon, and `ring` has a compile-time assertion that an
       # aarch64-apple target has them — so the build fails before a single test
       # runs (E0080, `_AARCH64_APPLE_TARGETS_EXPECTED_FEATURES`).

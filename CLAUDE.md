@@ -406,7 +406,7 @@
     native-loop path, must **pass the JIT gate** — but running it by hand is no
     longer your duty, and pasting its output into a PR is no longer evidence
     anyone needs. CI enforces it on every **pull request** (`jit-macos` on
-    `macos-14`, `jit-linux-arm` on `ubuntu-24.04-arm`), both required checks on
+    `macos-15`, `jit-linux-arm` on `ubuntu-24.04-arm`), both required checks on
     a protected `main`, so a failure blocks the merge rather than merely
     reporting. CI evidence has replaced the self-reported kind, which is what
     issue #6 asked for; the demotion is real and `make verify-jit` is a
@@ -493,7 +493,7 @@ needs colima running on an aarch64 VM (`colima start --arch aarch64 --cpu 4 --me
 
 | Platform | Hashing path | Verified by |
 |---|---|---|
-| macOS aarch64 (shipping target) | aarch64 JIT + native iteration loop | **CI** — `jit-macos` (`macos-14`), every pull request |
+| macOS aarch64 (shipping target) | aarch64 JIT + native iteration loop | **CI** — `jit-macos` (`macos-15`), every pull request |
 | Linux aarch64 | same JIT; tests only, no release artifact | **CI** — `jit-linux-arm` (`ubuntu-24.04-arm`), every pull request |
 | x86_64 (Linux, CI) | interpreter only; `randomx::jit` is `cfg`'d out | **CI** — `lint`, `test`, `audit` (`ubuntu-24.04`), every pull request |
 
@@ -524,7 +524,7 @@ fallback produces the same hash (issue GitLab #4).
 Why this was manual until September 2026: GitLab SaaS gave this free-tier project
 no arm64 runner (probed — `no_matching_runner`), no GitLab tier offers macOS at
 any price, and a self-hosted runner on a public repo would let fork MRs run code
-on the host. The GitHub migration closed it — `macos-14` and `ubuntu-24.04-arm`
+on the host. The GitHub migration closed it — `macos-14` (now `macos-15`, CI-04) and `ubuntu-24.04-arm`
 are free for public repositories, so the gate that used to depend on a human now
 blocks a merge — protection rejects a direct push before CI is even
 consulted. Both issues that tracked the gap are closed.
@@ -679,7 +679,7 @@ intact. The startup line reports the *request*; each worker logs its own
 ### Optimisation Flags
 `.cargo/config.toml` sets `rustflags = ["-C", "target-cpu=native"]` for
 `aarch64-apple-darwin`. **CI overrides this** with `target-cpu=apple-m1` on
-`macos-14`: on a virtualised runner `native` resolves to a model whose static
+`macos-15`: on a virtualised runner `native` resolves to a model whose static
 feature set omits aes/sha2/neon, which trips a `ring` compile-time assertion.
 `make dist` uses `apple-m1` for the same portability reason. `Cargo.toml` release profile: `lto=true`, `opt-level=3`, `codegen-units=1`, `strip=true`.
 

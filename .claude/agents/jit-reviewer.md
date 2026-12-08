@@ -51,7 +51,7 @@ the money is gone quietly. There is no user-visible symptom to catch it.
 - **Linux aarch64** pays two `mprotect` syscalls per compile (~16 per hash);
   "works on Linux" is not "fast on Linux", and no Linux throughput has been
   measured. The x86_64 CI jobs never compile the JIT. CI overrides
-  `target-cpu=native` with `apple-m1` on `macos-14`.
+  `target-cpu=native` with `apple-m1` on `macos-15`.
 
 ## What to attack, in order
 

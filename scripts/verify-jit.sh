@@ -8,7 +8,7 @@
 # accepted. This script is that missing coverage.
 #
 # It is no longer run only by a human. `.github/workflows/jit.yml` runs it on
-# every pull request — `jit-macos` (`macos-14`, the shipping platform) and
+# every pull request — `jit-macos` (`macos-15`, the shipping platform) and
 # `jit-linux-arm` (`ubuntu-24.04-arm`) — and both are required checks on a
 # protected `main`, so a failure blocks the merge. The two make targets remain
 # as conveniences, and matter most on a branch with no open PR, which triggers

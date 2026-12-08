@@ -36,7 +36,7 @@ fail, and does it fail for the right reason?"**
 - **Five required checks:**
   - job ids `lint`, `test` and `audit`: x86_64 `ubuntu-24.04`, interpreter
     only;
-  - `jit-macos` on `macos-14`, and `jit-linux-arm` on `ubuntu-24.04-arm`.
+  - `jit-macos` on `macos-15`, and `jit-linux-arm` on `ubuntu-24.04-arm`.
 
   Only the two `jit-*` jobs are JIT evidence. Required contexts match the job
   `name:` strings (e.g. `lint (clippy, x86_64 linux)`); confirm them via
@@ -66,10 +66,10 @@ fail, and does it fail for the right reason?"**
 5. **Verify live configuration against the description**, via `gh api`, not by
    reading the PR text back. Branch protection, required checks, `enforce_admins`.
 6. **Platform assumptions.** `.cargo/config.toml` sets `target-cpu=native` for
-   `aarch64-apple-darwin`; on a virtualised `macos-14` runner that resolves to a
+   `aarch64-apple-darwin`; on a virtualised `macos-15` runner that resolves to a
    model lacking aes/sha2/neon and `ring` fails to compile. CI overrides it with
    `apple-m1`. Watch for anything else that assumes the developer's machine.
-7. **Resource limits.** `macos-14` has 7 GB. The suite peaks ~4.07 GB at
+7. **Resource limits.** `macos-15` has 7 GB. The suite peaks ~4.07 GB at
    `--test-threads=3` versus 6.23 GB at 12, so `RUST_TEST_THREADS` is set
    explicitly. Any change affecting parallelism or dataset count touches that
    budget — and it is a floor, not a budget, since the OS sits on top.

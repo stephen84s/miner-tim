@@ -63,7 +63,7 @@ test:
 
 # ---------------------------------------------------------------------------
 # The aarch64 JIT gate (issue #2). Also run in CI by .github/workflows/jit.yml
-# on macos-14 and ubuntu-24.04-arm. Historically nothing could run it — GitLab's shared
+# on macos-15 and ubuntu-24.04-arm. Historically nothing could run it — GitLab's shared
 # runners are x86_64 Linux, where `randomx::jit` is cfg'd out of the build, so a
 # green pipeline says nothing about emitted ARM64. Both targets are hard gates:
 # non-zero exit on any failing test or an unexpected test count.

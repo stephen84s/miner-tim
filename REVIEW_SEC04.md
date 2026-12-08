@@ -39,3 +39,23 @@ comma handling, see 3.)
 ## Findings
 
 (none yet)
+
+### F1 — MAJOR: with all three pins, MinerTim still cannot mine on supportxmr:443 — the pool rejects its login
+
+Live, 2026-12-09, debug build of this branch HEAD, `<ip>:443 <wallet> 1
+--tls-fingerprint <all three>` against each of .220/.128/.199: every one logs
+`Connected to pool (TLS)` then
+`Login error: {"code":-1,"message":"invalid login params: json: cannot unmarshal
+string into Go struct field LoginRequest.algo of type []string"}` and exits 1.
+
+Root cause is outside the diff: `src/pool_connection.rs:650` sends
+`"algo": "rx/0"` (a string). The new go-crypto-pool backend requires an array.
+Raw probe over `openssl s_client` to .220 with the same wallet: `"algo":"rx/0"` →
+the same error; `"algo":["rx/0"]` → a result with a `job`. So the pin list itself
+works (TLS accepted on all three), but the PR's docs (README "needs
+`TLS_FINGERPRINT` set to all of them"; mining.conf.example NOTE at line 5) present
+pinning as what supportxmr needs, and the shipped default `POOL=` still cannot mine.
+#64's motivation is not achieved by this branch. No open issue covers it (`gh issue
+list` searched for "algo": only #67, unrelated). Not a fix request for this PR
+necessarily — but it must be filed, and the docs must not imply the default pool
+works until it does.

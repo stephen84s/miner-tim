@@ -50,3 +50,63 @@ stopped accepting the label.
 ### F3 (nit) — PR #63 (dependabot rustls 0.23.45→0.23.46) superseded
 Still open; this PR takes rustls to 0.23.48. Close it after merge, or it will
 rebase into a no-op/conflict.
+
+### Item 1 (dep half) — audit gate can go red (no finding)
+`cargo audit -n -f <origin/main Cargo.lock>` in scratch: **exit 1, "9
+vulnerabilities found"** — RUSTSEC-2026-0346/0347/0348/0349 (rustls, patched
+>=0.23.46), -0382 (rustls-webpki, >=0.103.16), -0650/-0649 (serde_json,
+>=1.0.157), -0659 (serde_json, >=1.0.156), -0381 (webpki-roots, >=1.0.10).
+Branch lock: exit 0. The "9 advisories" claim reproduces exactly, and every
+new version clears its advisory's patched range. The serde_json floor of
+1.0.157 in Cargo.toml is exactly the highest patched bound — right.
+
+### Item e — rustls 0.23.45→0.23.48 vs PinnedCertVerifier (no blocking finding)
+Semver: all four are patch bumps within the same minor/major — compatible.
+Release notes (`gh release view v/0.23.46..48 -R rustls/rustls`): .46 is the
+four GHSAs plus hardening; .47 is early-data/QUIC; .48 changes defaults and
+deprecates `crypto::ring::default_provider()`. Nothing names
+`ServerCertVerifier`. Source diff in the cargo registry: `src/verify.rs` (the
+trait) **byte-identical** 0.23.45 vs 0.23.48 — no new defaulted method can
+silently bypass the custom verifier; `src/webpki/verify.rs` differs only in a
+test; `client/tls12.rs` unchanged and `client/tls13.rs` has no changed
+verify-related lines.
+
+Break-test, under the new lock: `PinnedCertVerifier::verify_server_cert`
+mutated to `if true || actual == expected` (accept any cert — the defect the
+pin tests exist for). `rtk proxy cargo test --release --lib
+pool_connection::tls_tests::` → **2 failed** (`a_wrong_pin_fails_a_real_handshake`,
+`a_pinned_verifier_rejects_a_certificate_that_is_not_the_pinned_one`), 59
+passed. Restored from a copy; `git status` clean. Unmutated: 61 passed, 1 ignored
+(real handshakes against a self-signed cert complete with 0.23.48).
+
+### F4 (minor, behaviour change, informational) — rustls 0.23.48 key-exchange order
+0.23.48 makes **P-384 the first classical key share** with the *ring* provider
+(was X25519). This crate uses `ClientConfig::builder()` with ring only, so every
+pool ClientHello changes. A pool TLS stack without P-384 answers with
+HelloRetryRequest (one extra RTT); one that mishandles HRR would fail to
+connect. No CI job connects to a real pool, so this is unobserved. Low risk;
+worth a sentence in the PR description, not a block.
+
+### F5 (minor) — webpki-roots 1.0.6→1.0.12 removes 27 trust anchors
+Diff of `Issuer:` lines: removed include **DigiCert Global Root CA**, DigiCert
+High Assurance EV Root CA, DigiCert Assured ID Root CA, DigiCert Trusted Root G4,
+**COMODO Certification Authority**, GTS Root R2, QuoVadis 1G3/2/3/3G3,
+Trustwave x3, Buypass x2, Certigna x2, emSign x3, SecureTrust x2, SwissSign Gold
+G2, Atos, certSIGN, FIRMAPROFESIONAL, SecureSign CA12, TeliaSonera v1; added
+SECOM TLS x2, Telia TLS v3 x2. (Mozilla's age-based distrust; ISRG X1/X2,
+DigiCert G2, GTS R1, USERTrust RSA all remain.)
+Effect: a WebPKI-verified (non-pinned) pool whose chain ends at a removed root,
+e.g. DigiCert Global Root CA (G1), now **fails to connect** after this bump.
+That is a runtime break no CI job can see. It also follows the advisory and
+Mozilla's policy, so it is correct to take. I could not check the hosts in the
+usage text (`pool.hashvault.pro:443`): outbound `openssl s_client` produced no
+output from this sandbox. **Unverified**; the PR description should say so.
+
+### Note (not caused by this PR, as far as I can tell) — flaky test
+First baseline run of `pool_connection::tls_tests::` on this branch:
+`a_share_from_a_replaced_connection_is_refused_not_sent` FAILED at
+src/pool_connection.rs:4064 ("nothing else may reach the pool" — a second
+message arrived within the 200 ms window). 0/3 failures in isolation, 0/4 on
+re-runs of the module: a 1-in-5 flake in a plaintext mock-pool test. I did not
+run it against the origin/main lock, so the cause is not proven.
+Not a finding against CI-04; worth an issue.

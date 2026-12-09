@@ -95,3 +95,61 @@ exactly 2^32 (M1).
   the c1 case and the 2048-iteration seed-11 program, FPCR included.
 - M6b (flipped + M3): c1, matches_interpreter, full_program and the new test
   all FAIL. The flip closes the gap M3 demonstrated.
+- M7 (debug cost of the flip, `native_loop_matches_interpreter_full_program`
+  alone, one sample each, dataset init included): BodyJit 482.6 s,
+  Interpreter 507.3 s — about +25 s (~5%) in debug for the 2048-iteration case.
+  Single samples: indicative, not a measured interval.
+- Tree restored after M5-M7: `diff -q` vs originals clean, `git diff --quiet HEAD -- src` clean.
+
+## Findings (severity)
+
+**F1 — minor. Docs still say the differential tests compare against the
+interpreter; four of five do not.** The belief behind #78 survives in:
+`CLAUDE.md:513` ("the native-loop differential tests against the
+interpreter" — the branch edited line 512 and left this one), the
+`tests.rs:1065` module banner ("differential test against the interpreter"),
+the test names `native_loop_matches_interpreter{,_full_program}`, the comment
+above the reference side ("the interpreter/body-JIT path"), and
+`jit-reviewer.md` item 6. `scripts/verify-jit.sh:37-41` was corrected and is
+now the only accurate description. Either fix the wording, or make it true
+with F3.
+
+**F2 — nit. Stale gate counts outside the branch's sweep.**
+`PERF1_CRITERION.md:91` "92 tests" (stale since TEST-02, pre-existing);
+`AIDLC_MIGRATION_PLAN_RESEARCH.md:483` "92-test exact count" (research doc).
+`tasks/*.md` mentions of 92/94 are dated historical records and are correct
+as such. Every live gate statement (verify-jit.sh, jit.yml x2, CLAUDE.md:512,
+RELEASING.md, three agent files) reads 95; the breakdown
+67+5+16+2+2+3 = 95 is right. The jit-reviewer brief this review was spawned
+with said "92", while the branch's jit-reviewer.md says 95 (94 on main), so
+the spawn prompt is stale, not the file.
+
+**F3 — recommended follow-up (not blocking this change). Flip the four
+existing cases to `Reference::Interpreter`.** Evidence: M3, a register-form
+ISUB_R emitter defect, passes all four BodyJit tests and is caught only by
+the new test, and only because seed 5 happens to contain register-form ISUB_R.
+Any emitter defect for an instruction seed 5 doesn't exercise, or exercises
+only harmlessly, is invisible to the whole native-loop module. Flipping the
+four callers is a one-token change in `assert_paths_agree_with`. All pass
+today (M6a), it catches M3 (M6b) and still catches scaffolding defects (the
+interpreter shares nothing with either JIT, so it subsumes the BodyJit arm's
+coverage of the loop scaffolding). Cost: no measurable release cost; about
++25 s debug on the 2048-iteration case (single sample). What you lose: you
+can no longer tell "scaffolding" from "emitter" from which arm failed. Keep
+one BodyJit case as an extra arm if that diagnosis matters. Same blindness,
+out of scope: the share verifier compares two `emit_body` users (LIVE-01,
+miner.rs).
+
+**F4 — nit. The new test is broader than its doc comment says.** It is a
+whole-program interpreter differential for seed 5 (M3 proves it), not only a
+pin on slot 255. That is good, but a future failure in it may be an unrelated
+emitter defect, not #326. One sentence in the doc comment would save the next
+debugger time.
+
+**Note — trailer.** `Co-Authored-By: Claude Opus 5.5` matches the attribution
+the session's system reminder prescribes, and history has both Opus 5.5 (66)
+and Sonnet 5.5 (38). It is not an error by the evidence available here.
+
+## Predictions vs outcome
+P1 confirmed. P2 confirmed (M2), and M3 showed more breadth than predicted.
+P3 confirmed (M4). P4 pending verify-jit. P5 confirmed (F2; both pre-existing).

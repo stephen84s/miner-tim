@@ -430,12 +430,12 @@
 
 ## Current task
 
-**TEST-03 — The native loop is compared against the interpreter for ISUB_R imm32 = 0x80000000 (#78).**
-Completed. The native-loop differential tests now compare against the interpreter,
-not the body JIT, which shares the instruction emitters with the native loop, and
-the #326 case runs through the native loop. Test-only; the gate is 95 tests. Not
-established: `jit-linux-arm` has not run, the full gate has not been re-run since the
-review fix, and CI has not run. See [`tasks/TEST-03.md`](tasks/TEST-03.md).
+**PERF-03 — Precompute the IMUL_RCP reciprocal and prefetch the mix block for dataset builds (#68).**
+Completed. The superscalar reciprocal is computed once per instruction, not once per
+dataset item. Bit-identity holds against main on a full-dataset digest. Issue #68 stays
+open: its acceptance criterion (interleaved build times, n >= 3, quiet machine) is not met,
+and no build-time gain is claimed. Not established: an end-to-end speed-up, any prefetch
+benefit, and CI, which has not run. See [`tasks/PERF-03.md`](tasks/PERF-03.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

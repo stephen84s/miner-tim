@@ -356,6 +356,107 @@ mod dataset_tests {
         let item = dataset::init_dataset_item(&cache_memory, &programs, 30_000_000);
         assert_eq!(item[0], 0x145a5091f7853099);
     }
+
+    /// splitmix64: a deterministic stream for test inputs.
+    fn splitmix64(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn run_both(prog: &superscalar::SuperscalarProgram, r: [u64; 8]) -> ([u64; 8], [u64; 8]) {
+        let mut fast = r;
+        let mut reference = r;
+        superscalar::execute_superscalar(&mut fast, prog);
+        superscalar::execute_superscalar_reference(&mut reference, prog);
+        (fast, reference)
+    }
+
+    /// Issue #68: `execute_superscalar` multiplies by a reciprocal precomputed
+    /// at program generation instead of recomputing it per execution. Compare
+    /// it with the pre-change executor over the programs of many keys — key
+    /// variety is what varies the IMUL_RCP divisors; item indices do not.
+    #[test]
+    fn precomputed_reciprocal_matches_reference_over_many_keys() {
+        let mut rng = 0x0068_0068_u64;
+        let mut imul_rcp_seen = 0usize;
+        for k in 0..64u32 {
+            let key = format!("issue 68 key {k}");
+            let mut generator = blake2gen::Blake2Generator::new(key.as_bytes(), 0);
+            for _ in 0..8 {
+                let prog = superscalar::generate_superscalar(&mut generator);
+                imul_rcp_seen += prog.instructions.iter().filter(|i| i.opcode == 13).count();
+                for _ in 0..8 {
+                    let r: [u64; 8] = std::array::from_fn(|_| splitmix64(&mut rng));
+                    let (fast, reference) = run_both(&prog, r);
+                    assert_eq!(fast, reference, "key {key:?}: executor diverged from reference");
+                }
+            }
+        }
+        // Guard against a vacuous pass: the comparison must have exercised IMUL_RCP.
+        assert!(imul_rcp_seen > 1000, "only {imul_rcp_seen} IMUL_RCP instructions exercised");
+    }
+
+    /// Edge divisors, built through the same constructor `generate_superscalar`
+    /// uses: the smallest non-power-of-two, the largest u32, values either side
+    /// of 2^31 and of other powers of two, and upstream's reciprocal vectors.
+    #[test]
+    fn precomputed_reciprocal_matches_reference_on_edge_divisors() {
+        let mut divisors = vec![3u32, 5, 6, 7, 0x7fff_ffff, 0x8000_0001, 0xffff_fffe, 0xffff_ffff,
+            13, 33, 65537, 15_000_001, 3_845_182_035];
+        for k in 2..32 {
+            divisors.push((1u32 << k) - 1);
+            divisors.push((1u32 << k) + 1);
+        }
+        let mut rng = 0x00E0_06E0_u64;
+        for &d in &divisors {
+            for dst in 0..8u8 {
+                let prog = superscalar::SuperscalarProgram {
+                    instructions: vec![superscalar::SuperscalarInstruction::new(13, dst, dst, 0, d)],
+                    address_register: 0,
+                };
+                let mut r: [u64; 8] = std::array::from_fn(|_| splitmix64(&mut rng));
+                r[dst as usize] |= 1; // odd, so the product determines the multiplier
+                let (fast, reference) = run_both(&prog, r);
+                assert_eq!(fast, reference, "divisor {d:#x}, dst {dst}");
+            }
+        }
+    }
+
+    /// Issue #68's correctness bar: every dataset item is bit-identical to the
+    /// pre-change computation. All 8 words, over the first and last items, the
+    /// KAT indices, the per-thread chunk boundaries of an 8-thread build, and
+    /// 4096 pseudo-random indices.
+    #[test]
+    fn dataset_items_match_pre_change_reference() {
+        let key = b"test key 000";
+        let cache_memory = argon2d::argon2d_cache(key);
+        let mut generator = blake2gen::Blake2Generator::new(key, 0);
+        let programs: [superscalar::SuperscalarProgram; 8] =
+            std::array::from_fn(|_| superscalar::generate_superscalar(&mut generator));
+
+        let last = dataset::DATASET_ITEM_COUNT as u64 - 1;
+        let chunk = dataset::DATASET_ITEM_COUNT.div_ceil(8) as u64;
+        let mut indices = vec![0u64, 1, 2, last - 1, last, 10_000_000, 20_000_000, 30_000_000];
+        for t in 1..8 {
+            indices.push(t * chunk - 1);
+            indices.push(t * chunk);
+        }
+        let mut rng = 0x00DA_7A5E_u64;
+        for _ in 0..4096 {
+            indices.push(splitmix64(&mut rng) % dataset::DATASET_ITEM_COUNT as u64);
+        }
+
+        for &i in &indices {
+            assert_eq!(
+                dataset::init_dataset_item(&cache_memory, &programs, i),
+                dataset::init_dataset_item_reference(&cache_memory, &programs, i),
+                "dataset item {i} differs from the pre-change computation"
+            );
+        }
+    }
 }
 
 // ============================================================================

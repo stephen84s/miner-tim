@@ -3223,6 +3223,27 @@ mod tls_tests {
         );
     }
 
+    /// NET-13 F1: the negotiated `nicehash` extension must reach the Job that
+    /// `handle_pool_message` installs. A job with an all-zero nonce field is
+    /// nicehash only because of the extension. Drives the real install site.
+    #[test]
+    fn handle_pool_message_stamps_nicehash_from_the_negotiated_extension() {
+        let msg = format!(
+            r#"{{"jsonrpc":"2.0","method":"job","params":{{"blob":"{}","job_id":"j1","target":"ffffffff","seed_hash":"00"}}}}"#,
+            "00".repeat(76)
+        );
+        for (ext, expect) in [(true, true), (false, false)] {
+            let conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+            conn.nicehash_ext.store(ext, Ordering::SeqCst);
+            conn.handle_pool_message(&msg);
+            let job = conn.get_work().expect("the job must be installed");
+            assert_eq!(
+                job.nicehash, expect,
+                "zero-nonce job with nicehash_ext={ext} must have nicehash={expect}"
+            );
+        }
+    }
+
     // --- GitHub #17: pair share responses by JSON-RPC id -------------------
 
     fn pending_share(job_id: &str, nonce: &str) -> PendingShare {

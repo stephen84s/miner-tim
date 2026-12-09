@@ -156,7 +156,7 @@ Global state: `static MINER: Mutex<Option<Miner>>` and `static MINING_ACTIVE: At
 
 ### Stratum Protocol (pool_connection.rs)
 - TCP with newline-delimited JSON-RPC 2.0
-- Login: `{"method":"login", "params":{"login":"<wallet>", "pass":"android", "agent":"MinerTim/1.0", "algo":"rx/0"}}`
+- Login: `{"method":"login", "params":{"login":"<wallet>", "pass":"android", "agent":"MinerTim/<version>", "algo":["rx/0"]}}` (`algo` is an array since #77)
 - Pool sends `job` notifications with `blob` (168 hex = 84 bytes), `target` (8 hex = 4 bytes), `job_id`
 - Share submit: `{"method":"submit", "params":{"job_id":"...", "nonce":"...", "result":"..."}}`
 - Keepalive every 60s

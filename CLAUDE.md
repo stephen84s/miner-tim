@@ -658,7 +658,7 @@ would otherwise be the interpreter and the comparison would be vacuous
 
 ### Stratum Protocol (`pool_connection.rs`)
 - Newline-delimited JSON-RPC 2.0 over TCP; TLS via rustls + webpki-roots
-- Login: `{"method":"login","params":{"login":"<wallet>","pass":"x","agent":"MinerTim/<version>","algo":"rx/0"}}` — the agent string is `concat!("MinerTim/", env!("CARGO_PKG_VERSION"))` (`pool_connection.rs:249`), so it tracks `Cargo.toml`; it is **not** the literal `MinerTim/1.0`
+- Login: `{"method":"login","params":{"login":"<wallet>","pass":"x","agent":"MinerTim/<version>","algo":["rx/0"]}}` — the agent string is `concat!("MinerTim/", env!("CARGO_PKG_VERSION"))` (in `login()`), so it tracks `Cargo.toml`; it is **not** the literal `MinerTim/1.0`. `algo` is an **array**: supportxmr's pool software rejects a string (#77). A job whose `algo` is not an rx/0 alias is refused and withdraws the current job (#67)
 - Job: `{"blob":"<168hex>","target":"<8hex>","job_id":"..."}`
 - Submit: `{"method":"submit","params":{"job_id":"...","nonce":"<8hex>","result":"<64hex>"}}`
 - Keepalive: `{"method":"keepalived"}` every 60s

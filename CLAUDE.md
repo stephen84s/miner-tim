@@ -430,10 +430,10 @@
 
 ## Current task
 
-**NET-12 — Choose TLS by scheme (`stratum+ssl://`, `stratum+tcp://`) instead of only by port (#65).**
-Completed. A bare `host:port` still
-guesses TLS from the port, but a scheme prefix now decides it, so
-`pool.supportxmr.com:3333` connects in plaintext. (Its login worked once #77, NET-11, landed.) See [`tasks/NET-12.md`](tasks/NET-12.md).
+**NET-13 — Keep the pool's nonce byte 42 in NiceHash mode (#66).**
+Completed. Behind xmrig-proxy's nicehash mode the nonce write now leaves
+`blob[42]` to the pool, so shares are no longer rejected for byte 42. Non-NiceHash
+mode is unchanged. Not established: no live NiceHash pool was probed, and CI has not run. See [`tasks/NET-13.md`](tasks/NET-13.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

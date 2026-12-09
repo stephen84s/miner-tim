@@ -8709,3 +8709,120 @@ False positives: 0. Missed: nothing known yet.
 - The reviewer ledger sha above is a placeholder. The branch copy is removed before merge, and the sha must be filled in before this entry is final.
 
 - `RELEASING.md:59` ("the aarch64 JIT gate: 92 tests") was found by the scribe and corrected to 94 by the lead. `PERF1_CRITERION.md:91` carries 92 in a dated measurement note and is left as history.
+
+### NET-13 (2026-12-10): Keep the pool's nonce byte 42 in NiceHash mode (#66)
+
+**Request / Goal**
+
+Issue #66, filed from RESEARCH-03. `write_nonce_le` overwrote all four nonce bytes, `blob[39..43]`. xmrig-proxy's default nicehash mode reserves `blob[42]` for each miner, starting at a random index, and rejects any share whose byte 42 differs from the reserved value ("Invalid nonce; is miner not compatible with NiceHash?", `Miner.cpp:258-261`, as the lead read it in xmrig-proxy's source). The issue's claim is that behind such a proxy about 255 of every 256 sessions would have nearly every share rejected. That figure and the source reading were not reproduced against a running proxy.
+
+This entry supersedes RESEARCH-03's `#66` bullet (the one at `AUDIT.md` line 8390, which describes the defect as open). That bullet is merged history and is not edited.
+
+**Behaviour changes**
+
+- **Detection.** A new `Job.nicehash` field is set by `is_nicehash_job(blob, extension_offered)`. A job is NiceHash when any of `blob[39..43]` is non-zero, or when the login's `extensions` included `nicehash`. A blob shorter than 43 bytes is not NiceHash. The triggers follow xmrig: `Job.cpp:81-83` (non-zero blob nonce) and `Client.cpp:787-788` (login extension), as the lead read them.
+- **Per-login state.** `PoolConnection.nicehash_ext` and `nicehash_logged` are reset at the start of `login()`. Login, reconnect and `relogin_as` all go through `login()`, so each starts with the flag clear.
+- **Job parsing.** `parse_job(data, generation, nicehash_ext)` takes the extension flag, and a `parse_job_here` helper carries it at the call sites. Jobs pushed by notification inherit the flag from the session (see F1 below).
+- **Logging.** `log_nicehash_once` writes one info-level line per login when a session is NiceHash.
+- **Nonce write.** `write_nonce_le(blob, nonce, nicehash)` always writes `blob[39..42]`, and writes `blob[42]` only when `nicehash` is false. In NiceHash mode only the low 24 bits of the nonce are written, which is xmrig's `nonceMask` 0xFFFFFF (`Job.h:85`). Because 2^24 divides 2^32, the worker's unchanged `nonce += thread_count` counter wraps correctly once masked, so the counter needed no change.
+- **Submitted nonce.** The submitted nonce is `blob[39..43]` (`miner.rs:759`), so what is sent is what was hashed.
+- **Non-NiceHash mode** writes all four bytes, as before. The byte-for-byte behaviour is unchanged.
+
+**Files changed**
+
+From `git diff --stat origin/main...HEAD`, with `REVIEW_NET13.md` excluded (the reviewer's ledger, removed before merge). Two files, 282 insertions and 15 deletions (297 lines changed):
+
+- `src/pool_connection.rs` (225 lines changed): `Job.nicehash`, `is_nicehash_job`, `login_offers_nicehash`, the two `PoolConnection` fields and their reset in `login()`, `parse_job` and `parse_job_here`, `log_nicehash_once`, and the new tests in the `pool_connection` test module.
+- `src/miner.rs` (72 lines changed): `write_nonce_le` with its new parameter and doc comment, the two call sites in `worker_loop` (`miner.rs:733-734`), the `nicehash: false` in the `job_change_tests` `Job` literal, and the new `nicehash_nonce_tests` module at the end of the file.
+
+Added by this entry: `AUDIT.md` (this entry), `tasks/NET-13.md` (new), `tasks/README.md` (one line), `CLAUDE.md` (the Current task paragraph).
+
+Commits on the branch, oldest first: `30d73a9` (the change, one commit, `rust-implementer`, Sonnet; the Job field, the test literal and the call sites could not be split without a commit that does not compile), `f059b78` (review fix F2, second Sonnet implementer), `efaedfa` (review fix F1, same implementer). Ledger: `a5dd796`.
+
+**Verification Performed**
+
+Recorded by who ran each result. The lead's results are from the brief; this entry's author did not re-run them.
+
+- **Tests added.** `miner::nicehash_nonce_tests`: byte 42 is preserved across 200,000 iterations of the worker's counter pattern, crossing the 24-bit wrap, and the test asserts that a wrap occurred. A second test checks that non-NiceHash writes all four bytes. In `pool_connection::tls_tests`: `nicehash_detection_from_each_trigger_separately`, `parse_job_sets_nicehash_from_blob_and_extension`, `nicehash_login_extensions_parsing`, `nicehash_extension_flag_resets_on_a_new_login` (a mock server, three logins; the refused third login keeps the flag clear), and `handle_pool_message_stamps_nicehash_from_the_negotiated_extension` (added after review, F1).
+- **Break-tests** (production code mutated, test run, result observed):
+  - Byte 42 written in NiceHash mode: 1 test fails.
+  - Extension trigger dropped from `is_nicehash_job`: 3 tests fail.
+  - Non-zero-nonce trigger dropped: 2 tests fail.
+  - Reset removed from `login()`: the first version of `nicehash_extension_flag_resets_on_a_new_login` survived. The test was strengthened, and the mutation now fails it.
+  - Review F1 mutant (the `handle_pool_message` install site calls `parse_job(.., false)`): all 232 lib tests passed against it before the new test was added. It now fails the new test.
+  - The implementer's first mutation attempt used BSD `sed`, did not apply, and so proved nothing. The Python mutation is the one counted here.
+- **`./scripts/mutants.sh`** over the new functions: 16 mutants, 11 caught, 2 unviable, 3 missed. All 3 missed mutants are in `log_nicehash_once`, whose info log is not asserted.
+- **Suite.** Before the review fixes: lib 232 passed, bin 22 passed, `cargo clippy` clean. After the review fixes: `pool_connection` tests 87 passed, 1 ignored, clippy clean. A full lib and bin run after the fixes was not recorded (see Not Established).
+
+**Review (Sonnet, pr-reviewer, round 1): mergeable after fixes; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET13.md`, final round-1 commit `a5dd796` (`git show a5dd796:REVIEW_NET13.md`; the branch copy is removed before merge).
+
+Sealed predictions, written before the review: the log line is untested; the initial job could be parsed before `nicehash_ext` is stored; the 24-bit wrap may duplicate nonces across threads whose count does not divide 2^24; a stray non-zero nonce on a non-NiceHash pool shrinks the space without making shares invalid; the docs and this audit record would have a gap; the branch is mergeable.
+
+- Materialised: the log line is untested (matched); the audit gap (matched, F3); mergeable.
+- Not materialised: the initial-job ordering. `login()` stores `nicehash_ext` before `parse_job_here` runs, and `send_request` holds the stream lock through the reply read. The reviewer reversed the order as a mutant and a test failed, so the case is covered. The 24-bit wrap: the reviewer simulated it. Each thread cycles all 2^24 values, and the threads together cover the space. The first cross-thread duplicate appears only after one full cover: 11 threads at k = 1,525,201, 7 threads at 2,396,745, 12 threads at 1,398,101, and none for 8 threads. The reviewer judged this inherent to a 24-bit space, not a defect. The stray nonce: as in xmrig, shares stay valid and the space is smaller.
+- Unpredicted: **F1** (minor, test gap): no test showed that a job pushed by notification inherits the extension. Reproduced with a mutant; fixed in `efaedfa`. **F2** (minor): `parse_job_here` and `log_nicehash_once` were spliced between `reconnect()`'s doc comment and `reconnect()`, leaving `reconnect` undocumented; fixed in `f059b78`. **F3** (minor, audit): this entry and `tasks/NET-13.md` did not yet exist; written with this entry.
+- Tier: nothing the review found is in the silent-wrong-hash class, so the Sonnet tier was adequate for this change.
+- Missed: nothing known.
+
+**Not Established**
+
+- Live behaviour behind a real xmrig-proxy or NiceHash pool. None was probed. The rejection behaviour and the "about 255 of 256" figure rest on the issue and on source reading.
+- The once-per-login info log (`log_nicehash_once`) is not asserted by any test. Three mutants in it survive.
+- A full lib and bin test run after the review fixes `f059b78` and `efaedfa`. The post-fix run covered the `pool_connection` tests only.
+- Duplicate nonces across threads in a live session. The reviewer's simulation found the first duplicate only after one full cover of 2^24 values; no live run measured it.
+- CI has not run. There is no pull request for this branch yet.
+
+### TEST-04 (2026-12-10): The #41 stale-share tests drain the pool to disconnect instead of waiting 200 ms (#76)
+
+**Request / Goal**
+
+Issue #76. `a_share_from_a_replaced_connection_is_refused_not_sent` (`src/pool_connection.rs`, `mod tls_tests`) failed intermittently. It was seen once in CI before the lockfile bump and did not reproduce when run idle (16/16). The lead's diagnosis is a test race, not a production race. The mock pool in `generation_test_pool` (line 4596) writes the login reply first and only then forwards the login line to the test's mpsc channel. Under CPU starvation, conn-0's login line can arrive after conn-1's share, inside the 200 ms window in which the test asserts that nothing else reaches the pool, and the assert then fires on a legitimate login line. The stale share was never written, so #41's generation tagging and the reconnect ordering are not at fault. Goal: replace the time-boxed "nothing arrived" check with an event-based one.
+
+**Behaviour changes**
+
+Test-only. Every hunk of `git diff origin/main...HEAD -- src/pool_connection.rs` is headed `mod tls_tests`. No non-test line changed.
+
+- New helper `non_login_lines_after_close` (lines 4657–4690). It loops on `recv_timeout` until the channel reports `Disconnected`, collecting every line whose method is not `login`. It panics after 10 s ("the pool did not see the connection close within 10s") rather than hanging. The doc comment states that the channel disconnects only when every per-connection server thread has hit EOF and the listener has dropped its sender, and that the pool must have accepted all `max_conns` connections it was built for.
+- `a_share_from_a_replaced_connection_is_refused_not_sent` (4731–4769): the 200 ms `recv_timeout` assert (removed from new lines 4760–4771) is replaced by `drop(conn)` and `non_login_lines_after_close(&rx)`, which asserts the result is empty (drain call at 4767).
+- `a_share_in_the_connect_to_login_window_is_refused` (4776–4804): the same replacement, with the drain call at 4802 (hunk at new lines 4796–4806).
+
+**Files Changed**
+
+From `git diff --stat origin/main...HEAD`, with `REVIEW_TEST04.md` excluded (the reviewer ledger, deleted before merge). Two files on the branch before this entry: `src/pool_connection.rs` (+42 −8, all in `mod tls_tests`) and `REVIEW_TEST04.md` (+29, excluded). This entry adds `AUDIT.md`, `tasks/TEST-04.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`.
+
+Commits on the branch, oldest first: `c0a7ead` (the fix, rust-implementer), `83ca92e` (doc comment on the `max_conns` requirement, review LOW). Ledger commit `07d2b32` (`REVIEW_TEST04.md`, force-added).
+
+**Verification Performed**
+
+Observed, with the commands and results recorded by whoever ran them:
+
+- Lead, injection: a temporary 100 ms sleep before the mock forwards conn-0's login made the old test fail deterministically with `nothing else may reach the pool`. The fixed test passed under the same injection.
+- Lead, natural flake: 150/150 single-test runs under 24 `yes` workers (`--test-threads=1`) gave 0 failures of the target test. A 100-run baseline at `--test-threads=16` under 40 workers gave 0 failures of the target test.
+- Implementer, break-test: `if false && job_generation != current` in `write_and_register`, which lets the stale share through. Both tests fail, but at the earlier `expect_err` and first-line assertions, not at the new drain assert. The drain assert was therefore not exercised by this break-test.
+- Reviewer, mock-level mutation: the mock re-sends every submit as a `(0, submit)` line after the real forward, a late non-login line from another connection. Both fixed tests fail at the new drain assert with `nothing else may reach the pool`. This is the only run that exercises the drain assert.
+- Reviewer, second delay injection: 150 ms before every conn-1 forward. The fixed tests pass.
+- Reviewer: the `a_share_` subset, 5 passed.
+- Implementer: `cargo clippy --all-targets --release -- -D warnings` clean. `rtk proxy cargo test --release --lib pool_connection::`: 82 passed, 1 ignored.
+
+Inferred, not observed:
+
+- The natural flake's cause is the race described above. It rests on the injection in the first bullet; no natural failure was observed.
+- The 200 ms pattern appears nowhere else in the file. The two other `recv_timeout` calls are a keepalive pacing loop and a 3 s teardown wait (reviewer's reading).
+
+**Findings**
+
+- **LOW, unpredicted, documented in `83ca92e`, not coded around.** The helper depends on the listener thread dropping its sender after `max_conns` accepts. A future test whose `max_conns` exceeds the connections it makes would wait the full 10 s and panic with the misleading "did not see the connection close" message.
+- **Gap in the implementer's break-test, closed by the reviewer.** The drain assert was not exercised until the reviewer's mock-level mutation above.
+- **Separate flake, not fixed here: GitHub #84.** `a_released_stream_lock_goes_to_the_parked_submitter_not_back_to_the_releaser` (#44 fairness) failed about 1 in 100 under load, both before and after this change. It may be a production fairness defect.
+
+**Not Established**
+
+- The natural cause. The race was established by injection only; no natural failure of this test was observed to confirm it.
+- Whether any other CI failure of this test had a different cause.
+- The full test suite on this branch. The implementer ran the `pool_connection::` filter and the reviewer ran the `a_share_` subset.
+- CI. It has not run; there is no pull request for this branch yet.
+- The #84 flake's cause. It is out of scope and unfixed.
+
+**Review (Sonnet, pr-reviewer, round 1): approve; 0 blocker, 0 major; 0 false positives.**
+
+Ledger `REVIEW_TEST04.md`, final commit `07d2b32` (`git show 07d2b32:REVIEW_TEST04.md`; the branch copy is removed before merge). Sealed predictions, written before the review: the injection-only cause would be accepted; `drop(conn)` might not disconnect the channel (a receiver holding an `Arc`), so the drain would hit the 10 s guard; the drain assert would be unproven by the implementer's break-test; the second flake would be left alone; the change would be mergeable. Materialised: the injection-only cause was accepted (INFO, no direct repro); the drain assert was unproven (confirmed, then proven by the reviewer's mutation); the second flake was correctly out of scope; mergeable. Did not materialise: `drop(conn)` holding the channel open. Each test finishes in 0.00 s and the guard is never reached. Unpredicted: the LOW `max_conns` dependency above, documented in `83ca92e`. Missed: nothing known.

@@ -1071,8 +1071,8 @@ mod native_loop_diff_tests {
     use crate::randomx::dataset::RandomXDataset;
     use crate::randomx::jit::JitCompiler;
     use crate::randomx::vm::{
-        self, BytecodeInstruction, NativeRegisterFile, RxVersion, RANDOMX_PROGRAM_SIZE,
-        RANDOMX_PROGRAM_SIZE_MAX,
+        self, BytecodeInstruction, InstructionType, NativeRegisterFile, RxVersion,
+        RANDOMX_PROGRAM_SIZE, RANDOMX_PROGRAM_SIZE_MAX,
     };
     use std::sync::Arc;
 
@@ -1118,6 +1118,33 @@ mod native_loop_diff_tests {
         iters: usize,
         dataset: &Arc<RandomXDataset>,
     ) {
+        assert_native_loop_matches(program_bytes, sp_seed, iters, dataset, Reference::Interpreter);
+    }
+
+    /// Which path the native loop is compared against.
+    ///
+    /// `BodyJit` is what every case above uses: the per-iteration body JIT,
+    /// with the loop in Rust. It shares `emit_body` — and so every `emit_*`
+    /// instruction emitter — with the native loop, so a defect inside one
+    /// instruction's emitter breaks both sides identically and the comparison
+    /// stays green. It only catches defects in the loop scaffolding itself.
+    ///
+    /// `Interpreter` passes no JIT to the reference side, so it runs
+    /// `execute_bytecode`, which shares no code with the emitter. Use it when
+    /// the defect under test lives in an instruction emitter (issue #78).
+    #[derive(Clone, Copy)]
+    enum Reference {
+        BodyJit,
+        Interpreter,
+    }
+
+    fn assert_native_loop_matches(
+        program_bytes: &[u8],
+        sp_seed: u8,
+        iters: usize,
+        dataset: &Arc<RandomXDataset>,
+        reference: Reference,
+    ) {
         let (config, ma, mx, dataset_offset) = vm::derive_program_params(program_bytes);
 
         let mut bytecode: Box<[BytecodeInstruction; RANDOMX_PROGRAM_SIZE_MAX]> =
@@ -1130,7 +1157,7 @@ mod native_loop_diff_tests {
             RANDOMX_PROGRAM_SIZE,
         );
 
-        // ---- reference: the interpreter/body-JIT path ----
+        // ---- reference: the interpreter or the body JIT, per `reference` ----
         // Both paths must start from the same FP rounding mode. CFROUND writes
         // FPCR and never restores it (by design — the mode carries across
         // chains), so without this the second path inherits the first path's
@@ -1140,14 +1167,17 @@ mod native_loop_diff_tests {
         let mut ref_sp = make_scratchpad(sp_seed);
         let mut ref_bc: Box<[BytecodeInstruction; RANDOMX_PROGRAM_SIZE_MAX]> =
             Box::new(std::array::from_fn(|_| BytecodeInstruction::new()));
-        let mut ref_jit = JitCompiler::new().expect("jit");
+        let mut ref_jit = match reference {
+            Reference::BodyJit => Some(JitCompiler::new().expect("jit")),
+            Reference::Interpreter => None,
+        };
         let ref_state = vm::execute_vm_for_test(
             &mut ref_nreg,
             &mut ref_sp,
             program_bytes,
             Some(dataset),
             &mut ref_bc,
-            Some(&mut ref_jit),
+            ref_jit.as_mut(),
             RxVersion::V1,
             iters,
         );
@@ -1284,6 +1314,10 @@ mod native_loop_diff_tests {
         // Several iterations: `ma` is XORed each pass, so only the first read
         // is at the pinned extreme, but the bound applies to every one.
         assert_paths_agree_with(&pb, 3, 4, &ds);
+        // Also against the body JIT: if this passes while the interpreter
+        // comparison fails, the defect is in a shared instruction emitter, not
+        // in the loop scaffolding.
+        assert_native_loop_matches(&pb, 3, 4, &ds, Reference::BodyJit);
     }
 
     /// The headline gate. N=1 cannot catch an mx-ordering error (design D2), so
@@ -1371,5 +1405,54 @@ mod native_loop_diff_tests {
     fn native_loop_matches_interpreter_full_program() {
         let ds = test_dataset();
         assert_paths_agree(11, 2048, &ds);
+    }
+
+    /// Upstream RandomX#326 through the native loop (issue #78). This is also a
+    /// whole-program comparison for seed 5 against the interpreter, so a failure
+    /// here may come from another instruction's emitter, not only from #326.
+    ///
+    /// `ISUB_R` with `src == dst` subtracts the sign-extended imm32. Upstream's
+    /// ARM64 JIT emitted it as "add the negated immediate", negating in 32
+    /// bits, and -(-2^31) == -2^31 in 32 bits, so imm32 = 0x80000000 came out
+    /// 2^32 wrong. TEST-02 pinned this on the interpreter and the body JIT;
+    /// this pins it on the native loop, the default mining path, which reaches
+    /// `emit_isub_r` through the shared `emit_body`.
+    ///
+    /// The case is written into the program bytes rather than hoped for from a
+    /// seed, and the decoded bytecode is asserted below so a decoder change
+    /// cannot quietly turn it into something else. It sits in the last slot:
+    /// CBRANCH only jumps backwards, so the last instruction always executes,
+    /// and nothing after it in the iteration can overwrite `dst` before the
+    /// register file is compared.
+    ///
+    /// The reference is the interpreter, not the body JIT. The body JIT shares
+    /// `emit_isub_r` with the native loop, so against it this defect is
+    /// invisible — both sides compute the same wrong value.
+    #[test]
+    fn native_loop_isub_r_imm_i32_min_matches_interpreter() {
+        const SLOT: usize = RANDOMX_PROGRAM_SIZE - 1;
+        let ds = test_dataset();
+        let mut pb = make_program_bytes(5);
+
+        // opcode 23 is the first ISUB_R opcode (CEIL_IADD_M); dst 3 == src 3
+        // selects the immediate form; mod is unused by ISUB_R.
+        // 128 = vm::INSTRUCTIONS_OFFSET (private); the decode asserts below
+        // fail if this ever lands on the wrong bytes.
+        let off = 128 + SLOT * 8;
+        pb[off..off + 8].copy_from_slice(&[23, 3, 3, 0, 0x00, 0x00, 0x00, 0x80]);
+
+        let mut bytecode: Box<[BytecodeInstruction; RANDOMX_PROGRAM_SIZE_MAX]> =
+            Box::new(std::array::from_fn(|_| BytecodeInstruction::new()));
+        let mut register_usage = [0i32; 8];
+        vm::compile_program(&pb, &mut register_usage, &mut bytecode, RANDOMX_PROGRAM_SIZE);
+        let ibc = &bytecode[SLOT];
+        assert_eq!(ibc.itype, InstructionType::IsubR, "slot {SLOT} did not decode as ISUB_R");
+        assert_eq!(ibc.dst, 3, "ISUB_R dst");
+        assert_eq!(ibc.src, 8, "src == dst must decode to the immediate form");
+        assert_eq!(ibc.imm, 0xFFFF_FFFF_8000_0000, "imm32 0x80000000 sign-extended");
+
+        for iters in [1, 2, 3] {
+            assert_native_loop_matches(&pb, 5, iters, &ds, Reference::Interpreter);
+        }
     }
 }

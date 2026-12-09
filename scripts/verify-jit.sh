@@ -34,8 +34,11 @@ set -uo pipefail
 #
 #   randomx::jit::                  the emitter, compiler and JIT-memory unit
 #                                   tests (67) — encodings checked bit-for-bit
-#   native_loop_diff_tests::        differential: the emitted native loop vs the
-#                                   interpreter, from byte-identical state (4)
+#   native_loop_diff_tests::        differential: the emitted native loop vs a
+#                                   reference path, from byte-identical state
+#                                   (5: four against the body JIT, which shares
+#                                   the instruction emitters; one against the
+#                                   pure interpreter, for an emitter defect)
 #   full_hash_tests::               known-answer vectors and the native-loop
 #                                   guards, end-to-end through the JIT
 #                                   (16 + 1 ignored 2 GiB light-vs-full test)
@@ -61,8 +64,8 @@ JIT_FILTERS=(
 # Exact pass count. libtest exits 0 when a filter matches nothing, so without
 # this the gate would go green after a module rename silently emptied it.
 # Update deliberately, in the same commit that adds or removes a test.
-# 67 jit unit + 4 differential + 16 known-answer/guard + 2 v2 + 2 v2-jit + 3 vm.
-EXPECTED_PASSES=94
+# 67 jit unit + 5 differential + 16 known-answer/guard + 2 v2 + 2 v2-jit + 3 vm.
+EXPECTED_PASSES=95
 
 # ---------------------------------------------------------------------------
 # Host guard: on x86_64 every test above is cfg'd out and libtest exits 0.

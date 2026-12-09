@@ -82,7 +82,7 @@ the money is gone quietly. There is no user-visible symptom to catch it.
    they run, do they still cover what they claim, and — critically — is each arm
    still genuinely a *different* path? A differential test where both sides
    became the same code passes forever and proves nothing.
-7. **Reproduce `make verify-jit`.** 94 tests, debug *and* release, exact pass
+7. **Reproduce `make verify-jit`.** 95 tests, debug *and* release, exact pass
    count. If the count changed, was `EXPECTED_PASSES` updated deliberately and
    does the new number match a real test being added or removed?
 

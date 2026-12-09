@@ -67,3 +67,4 @@ Newest last.
 - **[TEST-02](TEST-02.md)** — ISUB_R imm32 = 0x80000000 (upstream RandomX#326) pinned on both arms and in the gate (#71). *(Completed)*
 - **[NET-13](NET-13.md)** — Keep the pool's nonce byte 42 in NiceHash mode (#66). *(Completed)*
 - **[TEST-04](TEST-04.md)** — The #41 stale-share tests wait for the channel to disconnect instead of a 200 ms quiet window (#76). *(Completed)*
+- **[TEST-03](TEST-03.md)** — The native loop is compared against the interpreter for ISUB_R imm32 = 0x80000000 (#78). *(Completed)*

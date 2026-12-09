@@ -1318,6 +1318,18 @@ mod tests {
         assert_eq!(nreg.r[0], 70);
     }
 
+    /// ISUB_R with src == dst decodes to `src = 8` (immediate) with the
+    /// sign-extended imm32. imm32 = 0x80000000 is the one value whose negation
+    /// overflows in 32 bits — upstream RandomX#326 shipped exactly that bug.
+    /// r0 - (-2^31) must be r0 + 2^31, computed in 64 bits.
+    #[test] fn test_jit_isub_r_imm_i32_min() {
+        let bytecode = make_single_instruction(InstructionType::IsubR, 0, 8, 0xFFFF_FFFF_8000_0000, 0, 0);
+        let mut nreg = NativeRegisterFile::new();
+        nreg.r[0] = 100;
+        run_jit(&bytecode, &mut nreg);
+        assert_eq!(nreg.r[0], 100u64.wrapping_add(0x8000_0000));
+    }
+
     #[test] fn test_jit_imul_r() {
         let bytecode = make_single_instruction(InstructionType::ImulR, 0, 1, 0, 0, 0);
         let mut nreg = NativeRegisterFile::new();

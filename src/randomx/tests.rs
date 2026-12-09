@@ -416,6 +416,24 @@ mod full_hash_tests {
         );
     }
 
+    /// Upstream tevador/RandomX `test_f` (tests.cpp @9d3e606, added by #326):
+    /// a program containing ISUB_R with src == dst and imm32 = 0x80000000,
+    /// which the upstream ARM64 JIT got wrong by negating the immediate
+    /// (-(-2^31) == -2^31). The key is 31 bytes — upstream's 32nd byte is a NUL
+    /// that upstream's `initCache` drops (it hashes `N - 1` bytes). Run through the interpreter
+    /// (`vm::calculate_hash`) and, on aarch64, through the body JIT
+    /// (`RandomXVm::new`, light mode).
+    #[test]
+    fn test_full_hash_v1_isub_r_imm_i32_min() {
+        let key = hex_decode("7797373ea4633194640bf8d8c3b66724d6aa7bd2dc20e009df2f8f1710abe8");
+        let input = hex_decode("1010e1eaf8cf067b37b5f0ee031ab23ed1755e090a3af4415830145853e2be3e1f6821fed84dae58d00e00da5214d6c1f2d0622e0abd51f9373d04e0b0f8e6d6514d90689721c4aac5a9bb0d");
+        let expected = "78af2a1864c42abce36d2e8983e13df99b2af0ce1362999af09fab004d4435a8";
+        assert_eq!(key.len(), 31);
+        assert_eq!(hex_encode(&vm::calculate_hash(&key, &input)), expected, "interpreter");
+        let mut vm_light = vm::RandomXVm::new(&key);
+        assert_eq!(hex_encode(&vm_light.calculate_hash(&input)), expected, "RandomXVm light mode (body JIT on aarch64)");
+    }
+
     /// Test RandomXVm::calculate_hash (uses JIT on aarch64) matches known hash.
     /// Uses full mode (precomputed dataset) for speed.
     #[test]

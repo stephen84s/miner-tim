@@ -19,7 +19,7 @@
 #                  differential check on the same emitted ARM64.
 #
 # `scripts/verify-jit.sh` is the single source of truth for what runs: the test
-# filters and EXPECTED_PASSES=92 live there, so this workflow cannot drift from
+# filters and EXPECTED_PASSES=94 live there, so this workflow cannot drift from
 # the local gate. That assertion is load-bearing — libtest exits 0 when a filter
 # matches nothing — so nothing here may weaken or bypass it.
 #
@@ -170,7 +170,7 @@ jobs:
           restore-keys: |
             ${{ env.CACHE_EPOCH }}-target-jit-macos-${{ env.RUST_VERSION }}-
 
-      # The existing local gate, unmodified: 92 tests in debug (the only profile
+      # The existing local gate, unmodified: 94 tests in debug (the only profile
       # where debug_assert! executes) and again in release (what ships), with an
       # exact pass-count assertion. Non-zero exit fails the workflow.
       - name: make verify-jit

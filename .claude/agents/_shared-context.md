@@ -74,7 +74,7 @@ the bug it was written for.
 - `lint`, `audit`, `test` run on **x86_64 Linux**, where `randomx::jit` is
   `cfg`'d out. **A green pipeline says nothing about emitted ARM64.**
 - `jit-macos` (`macos-15`) and `jit-linux-arm` (`ubuntu-24.04-arm`) run
-  `scripts/verify-jit.sh`: 92 tests, in **both** debug and release. It asserts an
+  `scripts/verify-jit.sh`: 94 tests, in **both** debug and release. It asserts an
   **exact pass count**, because libtest reports a filter matching nothing as
   success.
 - **CI runs only where a PR exists.** `ci.yml` and `jit.yml` trigger on

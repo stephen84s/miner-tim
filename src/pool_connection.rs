@@ -4858,6 +4858,40 @@ mod tls_tests {
         }
     }
 
+    /// Everything the pool received that is not a `login`, once the pool has
+    /// finished receiving. Call only after dropping the client's connection:
+    /// each per-connection server thread ends on EOF, and the channel
+    /// disconnects only when every one of them has forwarded everything it
+    /// read and exited. That is an event, not a quiet period — a time-boxed
+    /// "nothing arrived" check can pass or fail on scheduling alone (GitHub
+    /// #76: a `login` line from an earlier connection is forwarded *after*
+    /// the reply is written, so it can legitimately trail a later share).
+    /// Requires the pool to have accepted all `max_conns` connections it was
+    /// built for: the channel disconnects only once the listener thread has
+    /// dropped its own sender, which happens after `max_conns` accepts. A test
+    /// that connects fewer times waits the full 10s and panics with a
+    /// misleading "did not see the connection close".
+    /// Panics if the pool does not finish within 10s.
+    fn non_login_lines_after_close(
+        rx: &std::sync::mpsc::Receiver<(usize, Value)>,
+    ) -> Vec<(usize, Value)> {
+        use std::sync::mpsc::RecvTimeoutError;
+        let mut seen = Vec::new();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)) {
+                Ok((n, v)) => {
+                    if v["method"] != "login" {
+                        seen.push((n, v));
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return seen,
+                Err(RecvTimeoutError::Timeout) => {
+                    panic!("the pool did not see the connection close within 10s")
+                }
+            }
+        }
+    }
+
     /// The other direction of #41's risk, and the more expensive one: a job
     /// installed by a successful login must carry the generation of the
     /// connection it arrived on, or every share hashed on it would be
@@ -4929,12 +4963,12 @@ mod tls_tests {
             "the first line after the relogin must be the current share — the stale \
              one must never have been written"
         );
-        assert!(
-            rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "nothing else may reach the pool"
-        );
         assert_eq!(conn.get_pending_shares(), 1);
         assert_eq!(conn.get_unsent_shares(), 1);
+
+        drop(conn);
+        let rest = non_login_lines_after_close(&rx);
+        assert!(rest.is_empty(), "nothing else may reach the pool: {rest:?}");
     }
 
     /// The literal #41 window: `connect()` has installed a new stream but
@@ -4965,11 +4999,11 @@ mod tls_tests {
             (1, Some("current-job"), Some("44444444")),
             "the first line on the new connection must be the current share"
         );
-        assert!(
-            rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "nothing else may reach the pool"
-        );
         assert_eq!(conn.get_pending_shares(), 1);
+
+        drop(conn);
+        let rest = non_login_lines_after_close(&rx);
+        assert!(rest.is_empty(), "nothing else may reach the pool: {rest:?}");
     }
 
     /// Guards the `handle_pool_message` stamp site specifically: a pushed

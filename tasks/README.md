@@ -66,3 +66,4 @@ Newest last.
 - **[NET-12](NET-12.md)** — Choose TLS by scheme (`stratum+ssl://`, `stratum+tcp://`) instead of only by port (#65). *(Completed)*
 - **[TEST-02](TEST-02.md)** — ISUB_R imm32 = 0x80000000 (upstream RandomX#326) pinned on both arms and in the gate (#71). *(Completed)*
 - **[NET-13](NET-13.md)** — Keep the pool's nonce byte 42 in NiceHash mode (#66). *(Completed)*
+- **[TEST-04](TEST-04.md)** — The #41 stale-share tests wait for the channel to disconnect instead of a 200 ms quiet window (#76). *(Completed)*

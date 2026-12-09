@@ -430,10 +430,10 @@
 
 ## Current task
 
-**NET-12 — Choose TLS by scheme (`stratum+ssl://`, `stratum+tcp://`) instead of only by port (#65).**
-Completed. A bare `host:port` still
-guesses TLS from the port, but a scheme prefix now decides it, so
-`pool.supportxmr.com:3333` connects in plaintext. (Its login worked once #77, NET-11, landed.) See [`tasks/NET-12.md`](tasks/NET-12.md).
+**TEST-04 — The #41 stale-share tests drain the pool to disconnect instead of waiting 200 ms (#76).**
+Completed. The failing test's "nothing else may reach the pool" check was a
+race against a login line the mock forwards late; it now waits for the channel
+to disconnect. Test-only. CI has not run. See [`tasks/TEST-04.md`](tasks/TEST-04.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

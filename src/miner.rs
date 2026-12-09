@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::hex::hex_encode;
 use crate::pool_connection::{target_to_difficulty, Job, PoolConnection};
@@ -10,12 +10,26 @@ use crate::randomx::dataset::RandomXDataset;
 use crate::randomx::vm::RandomXVm;
 
 /// Shared dataset cache — generated once per seed_hash, shared across all workers.
-struct DatasetCache {
+///
+/// Generic only so the rotation ordering can be tested without building a real
+/// 2 GiB dataset; production uses `T = RandomXDataset` throughout.
+struct DatasetCache<T = RandomXDataset> {
     seed_hash: Vec<u8>,
-    dataset: Arc<RandomXDataset>,
+    dataset: Arc<T>,
 }
 
-type SharedDatasetCache = Arc<Mutex<Option<DatasetCache>>>;
+type SharedDatasetCache<T = RandomXDataset> = Arc<Mutex<Option<DatasetCache<T>>>>;
+
+/// How long the worker that builds a new seed's dataset waits for the other
+/// workers to let go of the previous one before building anyway (issue #69).
+///
+/// A liveness backstop, not a tuning knob. Every worker releases its hold
+/// before it waits on the cache, and notices a new job within one hash, so in
+/// practice the wait ends in milliseconds. The bound exists for the case where
+/// a worker legitimately keeps the old dataset — a job that flips back to the
+/// previous seed while it is still mining it — where waiting forever under the
+/// cache mutex would stall every worker.
+const PREVIOUS_DATASET_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Tracks the best (lowest) hash top-4-bytes seen across all workers.
 struct MiningStats {
@@ -449,6 +463,19 @@ impl ShareVerifier {
         self.key.extend_from_slice(key);
     }
 
+    /// Let go of the current dataset — both the `Arc` and the cached VM that
+    /// holds another — ahead of a seed rotation, so the previous seed's 2 GiB
+    /// can be freed before the next one is built (issue #69).
+    ///
+    /// Leaves `enabled` alone: until `rekey` runs, `reference` returns `None`
+    /// and `classify_share` fails *open and loudly* rather than silently
+    /// skipping verification. No share can be found in that window anyway,
+    /// since the worker has no mining VM until `rekey`'s caller builds one.
+    pub(crate) fn release(&mut self) {
+        self.vm = None;
+        self.dataset = None;
+    }
+
     /// The reference hash for `blob`, or `None` if verification does not apply
     /// — disabled, or no dataset seen yet.
     ///
@@ -648,32 +675,17 @@ fn worker_loop(
 
         // Reinitialize VM if the seed hash changed
         if job.seed_hash != current_key || vm.is_none() {
-            let dataset = get_or_generate_dataset(&dataset_cache, &job.seed_hash, thread_id);
-            log::info!("Worker {} ready with full dataset", thread_id);
-            if let Some(ref mut existing_vm) = vm {
-                existing_vm.reinit(&job.seed_hash, Some(dataset.clone()));
-            } else {
-                let mut new_vm = RandomXVm::new_full(&job.seed_hash, dataset.clone());
-                // `reinit` keeps the flag, so this only needs setting on the
-                // VM's first construction.
-                new_vm.set_native_loop(native_loop);
-                vm = Some(new_vm);
-            }
-            // Re-point the verifier at the new seed. This must happen on every
-            // rotation: in full mode the dataset determines the hash, so a
-            // verifier left on the old one would reject every share found.
-            verifier.rekey(&job.seed_hash, dataset);
-
-            // Arm the verifier from what the VM actually does, and say so.
-            //
-            // All four guard terms are fixed for this VM's lifetime — version
-            // and JIT at construction, the flag once, and `reinit` above is
-            // always passed a dataset — so re-deriving on every rotation is
-            // free insurance rather than a necessity. It stays correct if a
-            // future edit ever calls `reinit(key, None)`.
-            let native_effective =
-                vm.as_ref().is_some_and(|v| v.native_loop_effective());
-            verifier.set_enabled(verify_shares && native_effective);
+            let native_effective = rotate_to_seed(
+                &mut vm,
+                &mut verifier,
+                &dataset_cache,
+                &job.seed_hash,
+                thread_id,
+                native_loop,
+                verify_shares,
+                PREVIOUS_DATASET_RELEASE_TIMEOUT,
+                build_dataset,
+            );
             if !reported_effective_state {
                 reported_effective_state = true;
                 let on_off = |b: bool| if b { "on" } else { "off" };
@@ -894,21 +906,107 @@ fn worker_loop(
     log::info!("Worker {} stopped", thread_id);
 }
 
+/// Point this worker's mining VM and share verifier at `seed_hash`, fetching
+/// (or building) the shared dataset for it. Returns whether the native loop is
+/// effective on the resulting VM.
+///
+/// Lifted out of `worker_loop` so the ordering against the shared cache is
+/// testable with N real VMs and verifiers and a cheap `build`.
+///
+/// **Releases before it waits (issue #69).** The mining VM and the verifier
+/// (its dataset `Arc` and its cached VM) are dropped *before* the cache mutex
+/// is taken. Otherwise each worker blocked on the mutex during a rebuild pins
+/// the previous seed's 2 GiB, and the builder cannot free it.
+///
+/// That means the VM is rebuilt rather than `reinit`ed on every rotation, so:
+/// `set_native_loop` is applied to every new VM, and each rotation makes a
+/// fresh `mmap(MAP_JIT)`. A failure there is logged by `new_jit` and disarms
+/// the verifier through `set_enabled` below — but `worker_loop`'s
+/// effective-state warning is printed once per worker, so a JIT fallback on a
+/// *later* rotation is reported only by `new_jit`'s own error.
+///
+/// An in-flight share verification cannot lose its reference path here: each
+/// worker owns its verifier, and `worker_loop` finishes `verifier.reference`
+/// for a share in the same iteration that found it, before its next
+/// `get_work` can lead back to this function.
+#[allow(clippy::too_many_arguments)]
+fn rotate_to_seed(
+    vm: &mut Option<RandomXVm>,
+    verifier: &mut ShareVerifier,
+    dataset_cache: &Mutex<Option<DatasetCache>>,
+    seed_hash: &[u8],
+    thread_id: u32,
+    native_loop: bool,
+    verify_shares: bool,
+    release_timeout: Duration,
+    build: impl FnOnce(&[u8]) -> RandomXDataset,
+) -> bool {
+    *vm = None;
+    verifier.release();
+
+    let dataset =
+        get_or_generate_dataset(dataset_cache, seed_hash, thread_id, release_timeout, build);
+    log::info!("Worker {} ready with full dataset", thread_id);
+    let mut new_vm = RandomXVm::new_full(seed_hash, dataset.clone());
+    new_vm.set_native_loop(native_loop);
+    *vm = Some(new_vm);
+    // Re-point the verifier at the new seed. This must happen on every
+    // rotation: in full mode the dataset determines the hash, so a
+    // verifier left on the old one would reject every share found.
+    verifier.rekey(seed_hash, dataset);
+
+    // Arm the verifier from what the VM actually does. Re-derived on every
+    // rotation because the VM is new each time, and its JIT allocation can
+    // fail independently of the previous one's.
+    let native_effective = vm.as_ref().is_some_and(|v| v.native_loop_effective());
+    verifier.set_enabled(verify_shares && native_effective);
+    native_effective
+}
+
+/// The production dataset builder: the full RandomX dataset for `seed_hash`.
+fn build_dataset(seed_hash: &[u8]) -> RandomXDataset {
+    // Build cache + programs (needed for dataset generation)
+    let vm = RandomXVm::new(seed_hash);
+    let (cache_memory, ss_programs) = vm.cache_and_programs();
+
+    let num_cpus = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+
+    RandomXDataset::generate(cache_memory, ss_programs, num_cpus)
+}
+
 /// Get a cached dataset or generate one. The first thread to encounter a new
 /// seed_hash generates the dataset (using all CPU cores); other threads block
 /// until it's ready.
-fn get_or_generate_dataset(
-    cache: &SharedDatasetCache,
+///
+/// **The previous seed's dataset is freed before the next is built** (issue
+/// #69): it is taken out of the slot and dropped on this thread once every
+/// other holder has let go — see `free_previous_dataset`.
+///
+/// **Slot invariant:** the slot holds either `None` or a *complete* dataset for
+/// the seed it names. It is emptied before `build` runs and written only after
+/// `build` returns. So a panic inside `build` leaves `None`, and a poisoned
+/// mutex is safe to recover: the next worker to lock it builds again rather
+/// than every worker panicking on `PoisonError` in turn.
+fn get_or_generate_dataset<T>(
+    cache: &Mutex<Option<DatasetCache<T>>>,
     seed_hash: &[u8],
     thread_id: u32,
-) -> Arc<RandomXDataset> {
-    let mut guard = cache.lock().unwrap();
+    release_timeout: Duration,
+    build: impl FnOnce(&[u8]) -> T,
+) -> Arc<T> {
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
 
     // Already generated for this seed_hash?
     if let Some(ref cached) = *guard
         && cached.seed_hash == seed_hash
     {
         return cached.dataset.clone();
+    }
+
+    if let Some(previous) = guard.take() {
+        free_previous_dataset(previous.dataset, release_timeout, thread_id);
     }
 
     // We're the first thread — generate the dataset
@@ -918,15 +1016,7 @@ fn get_or_generate_dataset(
     );
     let gen_start = Instant::now();
 
-    // Build cache + programs (needed for dataset generation)
-    let vm = RandomXVm::new(seed_hash);
-    let (cache_memory, ss_programs) = vm.cache_and_programs();
-
-    let num_cpus = thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-
-    let dataset = Arc::new(RandomXDataset::generate(cache_memory, ss_programs, num_cpus));
+    let dataset = Arc::new(build(seed_hash));
 
     log::info!(
         "Dataset generated in {:.1}s",
@@ -939,6 +1029,42 @@ fn get_or_generate_dataset(
     });
 
     dataset
+}
+
+/// Drop the previous seed's dataset on *this* thread, once no one else holds it.
+///
+/// `Arc::try_unwrap` rather than waiting for a `Weak`'s strong count to reach
+/// zero: the count hits zero when another thread's decrement lands, which can
+/// be before that thread has finished freeing the 2 GiB. Unwrapping here makes
+/// the free happen-before the next allocation.
+///
+/// Gives up after `timeout` and lets the last holder free it instead; see
+/// `PREVIOUS_DATASET_RELEASE_TIMEOUT` for why the wait is bounded.
+fn free_previous_dataset<T>(mut previous: Arc<T>, timeout: Duration, thread_id: u32) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match Arc::try_unwrap(previous) {
+            Ok(inner) => {
+                drop(inner);
+                return;
+            }
+            Err(still_shared) => {
+                if Instant::now() >= deadline {
+                    log::warn!(
+                        "Worker {}: {} other reference(s) to the previous seed's dataset \
+                         were not released within {:?}; building the next one anyway, so \
+                         both may be resident until they are (issue #69).",
+                        thread_id,
+                        Arc::strong_count(&still_shared) - 1,
+                        timeout,
+                    );
+                    return;
+                }
+                previous = still_shared;
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
 }
 
 /// Compare a 32-byte hash against a target in little-endian order.
@@ -1292,5 +1418,288 @@ mod nicehash_nonce_tests {
         // Byte 42 genuinely varies (not stuck): 0x01000000 sets it.
         write_nonce_le(&mut blob, 0x0100_0000, false);
         assert_eq!(blob[42], 0x01);
+    }
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Barrier, Weak};
+
+    const WORKERS: usize = 4;
+    const SEED_A: &[u8] = b"rotation seed A";
+    const SEED_B: &[u8] = b"rotation seed B";
+    /// Long enough that a correct run never reaches it; short enough that a
+    /// break-test which does reach it finishes promptly instead of hanging.
+    const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+    fn blob() -> Vec<u8> {
+        let mut b = vec![0u8; 76];
+        b[0] = 16;
+        b
+    }
+
+    /// A stand-in for the 2 GiB build. `zeroed_for_test` is `alloc_zeroed` and
+    /// never written, so it costs address space, not resident memory.
+    fn cheap_build(_seed: &[u8]) -> RandomXDataset {
+        RandomXDataset::zeroed_for_test()
+    }
+
+    /// One worker's dataset-holding state, as `worker_loop` keeps it.
+    struct WorkerState {
+        vm: Option<RandomXVm>,
+        verifier: ShareVerifier,
+    }
+
+    /// A worker that has mined on `SEED_A` and verified one share, so every
+    /// holder `worker_loop` can have is populated: the mining VM, the
+    /// verifier's dataset and the verifier's cached reference VM.
+    fn worker_on_seed_a(cache: &Mutex<Option<DatasetCache>>, id: u32) -> WorkerState {
+        let mut w = WorkerState { vm: None, verifier: ShareVerifier::new(false) };
+        rotate_to_seed(
+            &mut w.vm, &mut w.verifier, cache, SEED_A, id, true, true, TEST_TIMEOUT, cheap_build,
+        );
+        // Arm unconditionally: on x86_64 the native loop is never effective,
+        // so `rotate_to_seed` leaves the verifier disarmed and its VM would
+        // never be built — which would hide the third holder from this test.
+        w.verifier.set_enabled(true);
+        assert!(w.verifier.reference(&blob()).is_some());
+        assert!(w.verifier.has_cached_vm(), "the verifier's VM was not built");
+        w
+    }
+
+    /// The property issue #69 is about: when the seed rotates, the previous
+    /// seed's dataset is **freed** before the next one is built, with every
+    /// worker rotating at once. Each worker holds the old dataset three ways
+    /// (mining VM, verifier, verifier's cached VM) and the cache slot a fourth.
+    #[test]
+    fn the_old_dataset_is_freed_before_the_new_one_is_built() {
+        let cache: Mutex<Option<DatasetCache>> = Mutex::new(None);
+        let workers: Vec<WorkerState> =
+            (0..WORKERS as u32).map(|id| worker_on_seed_a(&cache, id)).collect();
+        let old: Weak<RandomXDataset> =
+            Arc::downgrade(&cache.lock().unwrap().as_ref().unwrap().dataset);
+        assert_eq!(old.strong_count(), 1 + 3 * WORKERS, "test setup: holders of A");
+
+        let builds = AtomicUsize::new(0);
+        // usize::MAX = never observed.
+        let old_alive_at_build = AtomicUsize::new(usize::MAX);
+        let barrier = Barrier::new(WORKERS);
+
+        let workers: Vec<WorkerState> = thread::scope(|s| {
+            let handles: Vec<_> = workers
+                .into_iter()
+                .enumerate()
+                .map(|(id, mut w)| {
+                    let (cache, builds, seen, barrier, old) =
+                        (&cache, &builds, &old_alive_at_build, &barrier, &old);
+                    s.spawn(move || {
+                        barrier.wait();
+                        rotate_to_seed(
+                            &mut w.vm, &mut w.verifier, cache, SEED_B, id as u32, true, true, TEST_TIMEOUT,
+                            |seed| {
+                                builds.fetch_add(1, Ordering::SeqCst);
+                                seen.store(old.strong_count(), Ordering::SeqCst);
+                                cheap_build(seed)
+                            },
+                        );
+                        w
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        assert_eq!(builds.load(Ordering::SeqCst), 1, "the new dataset was built more than once");
+        assert_eq!(
+            old_alive_at_build.load(Ordering::SeqCst),
+            0,
+            "the previous seed's dataset still had this many strong references when \
+             the next one was built — two 2 GiB datasets resident at once (issue #69)"
+        );
+        assert!(old.upgrade().is_none(), "the old dataset outlived the rotation");
+
+        // Every worker is now on the new dataset: the slot, plus each worker's
+        // mining VM and verifier. The verifier's cached VM is rebuilt lazily.
+        let new = cache.lock().unwrap().as_ref().unwrap().dataset.clone();
+        assert_eq!(Arc::strong_count(&new), 1 + 1 + 2 * WORKERS);
+        for w in &workers {
+            assert!(w.verifier.holds_dataset(&new), "a verifier is not on the new dataset");
+            assert!(w.vm.is_some(), "a worker was left without a mining VM");
+        }
+    }
+
+    /// Run `f` on its own thread, catching a panic, and hand back a receiver
+    /// for its result — so a stuck worker fails the test on a `recv_timeout`
+    /// instead of hanging the suite.
+    fn spawn_caught<R: Send + 'static>(
+        f: impl FnOnce() -> R + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<thread::Result<R>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
+        });
+        rx
+    }
+
+    /// A panic inside the dataset build must not leave the other workers stuck
+    /// or dead. The panicking worker poisons the mutex; the slot is empty
+    /// (taken before `build`, written only after it), so the next worker must
+    /// recover the lock and build the dataset itself.
+    #[test]
+    fn a_panic_during_generation_leaves_the_other_workers_able_to_rotate() {
+        let cache: Arc<Mutex<Option<DatasetCache<Vec<u8>>>>> = Arc::new(Mutex::new(None));
+        let builds = Arc::new(AtomicUsize::new(0));
+
+        let handles: Vec<_> = (0..WORKERS as u32)
+            .map(|id| {
+                let (cache, builds) = (cache.clone(), builds.clone());
+                // Serialised by the cache mutex, so exactly one build panics:
+                // whichever thread gets there first.
+                spawn_caught(move || {
+                    get_or_generate_dataset(&cache, SEED_B, id, TEST_TIMEOUT, |seed| {
+                        if builds.fetch_add(1, Ordering::SeqCst) == 0 {
+                            panic!("simulated failure inside dataset generation");
+                        }
+                        seed.to_vec()
+                    })
+                })
+            })
+            .collect();
+
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|rx| rx.recv_timeout(Duration::from_secs(30)).expect("a worker is stuck"))
+            .collect();
+        let panicked = results.iter().filter(|r| r.is_err()).count();
+        assert_eq!(panicked, 1, "expected only the generating worker to panic");
+        for got in results.into_iter().flatten() {
+            assert_eq!(got.as_slice(), SEED_B, "a worker got a dataset for the wrong seed");
+        }
+        assert_eq!(builds.load(Ordering::SeqCst), 2, "one failed build, then one good one");
+    }
+
+    /// The wait for the previous dataset to be released is bounded. A holder
+    /// that never lets go — a worker still legitimately mining the old seed —
+    /// delays the build by the timeout and no more; it must not stall every
+    /// worker behind the cache mutex.
+    #[test]
+    fn a_holder_that_never_releases_delays_the_build_but_does_not_block_it() {
+        let cache: Arc<Mutex<Option<DatasetCache<Vec<u8>>>>> = Arc::new(Mutex::new(None));
+        let straggler =
+            get_or_generate_dataset(&cache, SEED_A, 0, TEST_TIMEOUT, |seed| seed.to_vec());
+
+        let timeout = Duration::from_millis(100);
+        let c = cache.clone();
+        let started = Instant::now();
+        let got = spawn_caught(move || {
+            get_or_generate_dataset(&c, SEED_B, 1, timeout, |seed| seed.to_vec())
+        })
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the build is stuck behind a holder that never releases")
+        .expect("the build panicked");
+        assert!(started.elapsed() >= timeout, "did not wait for the holder at all");
+        assert_eq!(got.as_slice(), SEED_B);
+        // The straggler still has its (old) dataset, and is now its only owner.
+        assert_eq!(straggler.as_slice(), SEED_A);
+        assert_eq!(Arc::strong_count(&straggler), 1);
+    }
+
+    /// The verifier is armed from the *new* VM on every rotation, and the
+    /// `--native-loop` switch reaches every new VM, not just the first. The VM
+    /// is now rebuilt rather than `reinit`ed, so both of these used to be true
+    /// by construction and now depend on `rotate_to_seed` doing them.
+    #[test]
+    fn rotation_arms_the_verifier_from_the_new_vm_and_keeps_the_switch() {
+        let cache: Mutex<Option<DatasetCache>> = Mutex::new(None);
+        for native_loop in [true, false] {
+            for verify_shares in [true, false] {
+                let mut vm = None;
+                let mut verifier = ShareVerifier::new(false);
+                for seed in [SEED_A, SEED_B] {
+                    let effective = rotate_to_seed(
+                        &mut vm, &mut verifier, &cache, seed, 0, native_loop, verify_shares,
+                        TEST_TIMEOUT, cheap_build,
+                    );
+                    let case = format!(
+                        "native_loop={native_loop} verify={verify_shares} seed={}",
+                        String::from_utf8_lossy(seed)
+                    );
+                    assert_eq!(
+                        effective,
+                        vm.as_ref().unwrap().native_loop_effective(),
+                        "{case}: reported a different state than the VM's"
+                    );
+                    if !native_loop {
+                        assert!(!effective, "{case}: --native-loop off did not reach the new VM");
+                    }
+                    assert_eq!(
+                        verifier.is_enabled(),
+                        verify_shares && effective,
+                        "{case}: verifier armed wrongly"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Measurement harness for issue #69, not a correctness test: two *real*
+    /// datasets (~2 GiB each, ~45 s each at full CPU) and a seed change across
+    /// `WORKERS` concurrent workers, each holding the first dataset three ways.
+    ///
+    /// It asserts only the ordering. The peak-RSS figure is read from outside,
+    /// in a process that runs nothing else — `ru_maxrss` is a lifetime peak,
+    /// and the suite's `LazyLock` datasets would otherwise be counted:
+    ///
+    /// ```text
+    /// cargo test --release --lib -- --ignored --exact \
+    ///     miner::rotation_tests::peak_rss_across_a_real_seed_change
+    /// /usr/bin/time -l target/release/deps/minertim-<hash> --ignored --exact \
+    ///     miner::rotation_tests::peak_rss_across_a_real_seed_change
+    /// ```
+    #[test]
+    #[ignore]
+    fn peak_rss_across_a_real_seed_change() {
+        let cache: Mutex<Option<DatasetCache>> = Mutex::new(None);
+        let blob = blob();
+        let workers: Vec<WorkerState> = (0..WORKERS as u32)
+            .map(|id| {
+                let mut w = WorkerState { vm: None, verifier: ShareVerifier::new(false) };
+                rotate_to_seed(
+                    &mut w.vm, &mut w.verifier, &cache, SEED_A, id, true, true,
+                    PREVIOUS_DATASET_RELEASE_TIMEOUT, build_dataset,
+                );
+                w.verifier.set_enabled(true);
+                assert!(w.verifier.reference(&blob).is_some());
+                w
+            })
+            .collect();
+        let old: Weak<RandomXDataset> =
+            Arc::downgrade(&cache.lock().unwrap().as_ref().unwrap().dataset);
+        let old_alive_at_build = AtomicUsize::new(usize::MAX);
+        let barrier = Barrier::new(WORKERS);
+
+        thread::scope(|s| {
+            for (id, mut w) in workers.into_iter().enumerate() {
+                let (cache, seen, barrier, old) = (&cache, &old_alive_at_build, &barrier, &old);
+                s.spawn(move || {
+                    barrier.wait();
+                    rotate_to_seed(
+                        &mut w.vm, &mut w.verifier, cache, SEED_B, id as u32, true, true,
+                        PREVIOUS_DATASET_RELEASE_TIMEOUT,
+                        |seed| {
+                            seen.store(old.strong_count(), Ordering::SeqCst);
+                            build_dataset(seed)
+                        },
+                    );
+                });
+            }
+        });
+        eprintln!(
+            "old dataset strong refs when the new one was built: {}",
+            old_alive_at_build.load(Ordering::SeqCst)
+        );
+        assert_eq!(old_alive_at_build.load(Ordering::SeqCst), 0);
     }
 }

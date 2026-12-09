@@ -63,3 +63,4 @@ Newest last.
 - **[RESEARCH-03](RESEARCH-03.md)** — Upstream survey of xmrig, RandomX/Monero and pool protocol; filed issues #64–#73, none yet worked. *(Completed)*
 - **[SEC-04](SEC-04.md)** — Several TLS certificate pins accepted for supportxmr's three certificates (#64). *(Completed)*
 - **[NET-11](NET-11.md)** — Login sends `algo` as an array (#77); jobs for another algorithm refused (#67). *(Completed)*
+- **[NET-12](NET-12.md)** — Choose TLS by scheme (`stratum+ssl://`, `stratum+tcp://`) instead of only by port (#65). *(Completed)*

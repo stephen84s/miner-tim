@@ -430,12 +430,10 @@
 
 ## Current task
 
-**NET-11 — Login sends `algo` as an array (#77); jobs for another algorithm refused (#67).**
-Completed. The login sends
-`"algo": ["rx/0"]`, which supportxmr requires, and a job for any other
-algorithm is refused. With SEC-04's pins, a live run logged in to supportxmr:443 and
-received a job on all six connects; share acceptance there is not yet shown. See
-[`tasks/NET-11.md`](tasks/NET-11.md).
+**NET-12 — Choose TLS by scheme (`stratum+ssl://`, `stratum+tcp://`) instead of only by port (#65).**
+Completed. A bare `host:port` still
+guesses TLS from the port, but a scheme prefix now decides it, so
+`pool.supportxmr.com:3333` connects in plaintext. (Its login worked once #77, NET-11, landed.) See [`tasks/NET-12.md`](tasks/NET-12.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

@@ -1118,7 +1118,7 @@ mod native_loop_diff_tests {
         iters: usize,
         dataset: &Arc<RandomXDataset>,
     ) {
-        assert_native_loop_matches(program_bytes, sp_seed, iters, dataset, Reference::BodyJit);
+        assert_native_loop_matches(program_bytes, sp_seed, iters, dataset, Reference::Interpreter);
     }
 
     /// Which path the native loop is compared against.
@@ -1157,7 +1157,7 @@ mod native_loop_diff_tests {
             RANDOMX_PROGRAM_SIZE,
         );
 
-        // ---- reference: the interpreter/body-JIT path ----
+        // ---- reference: the interpreter or the body JIT, per `reference` ----
         // Both paths must start from the same FP rounding mode. CFROUND writes
         // FPCR and never restores it (by design — the mode carries across
         // chains), so without this the second path inherits the first path's
@@ -1314,6 +1314,10 @@ mod native_loop_diff_tests {
         // Several iterations: `ma` is XORed each pass, so only the first read
         // is at the pinned extreme, but the bound applies to every one.
         assert_paths_agree_with(&pb, 3, 4, &ds);
+        // Also against the body JIT: if this passes while the interpreter
+        // comparison fails, the defect is in a shared instruction emitter, not
+        // in the loop scaffolding.
+        assert_native_loop_matches(&pb, 3, 4, &ds, Reference::BodyJit);
     }
 
     /// The headline gate. N=1 cannot catch an mx-ordering error (design D2), so
@@ -1403,7 +1407,9 @@ mod native_loop_diff_tests {
         assert_paths_agree(11, 2048, &ds);
     }
 
-    /// Upstream RandomX#326 through the native loop (issue #78).
+    /// Upstream RandomX#326 through the native loop (issue #78). This is also a
+    /// whole-program comparison for seed 5 against the interpreter, so a failure
+    /// here may come from another instruction's emitter, not only from #326.
     ///
     /// `ISUB_R` with `src == dst` subtracts the sign-extended imm32. Upstream's
     /// ARM64 JIT emitted it as "add the negated immediate", negating in 32

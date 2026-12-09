@@ -84,3 +84,14 @@ case fails deterministically, independent of seed 5's other instructions (any
 r[3] value gives (r+2^31) != (r-2^31) mod 2^64). iters 2,3 add nothing
 load-bearing but cost little. Not fragile on seed choice. Observed delta
 exactly 2^32 (M1).
+- M5 (reference side: interpreter `IsubR` `wrapping_sub` -> `wrapping_add`
+  in `execute_bytecode`): new test FAILED, 4 BodyJit tests ok. Empirical proof
+  that `Reference::Interpreter` reaches `execute_bytecode`, and that the four
+  existing tests never touch the interpreter at all.
+- M6a (cost/feasibility of the follow-up: all four existing callers flipped to
+  `Reference::Interpreter`, no mutation, release): 5/5 pass, 170.5 s libtest
+  (vs 195.8 s baseline — within run-to-run noise; dataset init dominates).
+  The interpreter agrees with the native loop bit-for-bit on seeds 0..,
+  the c1 case and the 2048-iteration seed-11 program, FPCR included.
+- M6b (flipped + M3): c1, matches_interpreter, full_program and the new test
+  all FAIL. The flip closes the gap M3 demonstrated.

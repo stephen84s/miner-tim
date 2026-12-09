@@ -24,8 +24,8 @@ Worktree path checked: `.claude/worktrees/test-03-native-isubr`.
 | 3 | native_loop_applies single definition | unchanged; test reference path confirmed below |
 | 4 | Memory/ABI, W^X, cache maintenance | N/A — untouched |
 | 5 | FPCR | unchanged; helper still resets FPCR before each side |
-| 6 | Differential tests genuinely different paths | in progress |
-| 7 | make verify-jit 95/95 | pending |
+| 6 | Differential tests genuinely different paths | done — new arm reaches interpreter (M5); BodyJit arm still distinct from native loop (M4) |
+| 7 | make verify-jit 95/95 | done — 95 passed debug (558.9 s) + release (163.4 s), GATE PASSED, Darwin arm64 only |
 
 ## Findings
 
@@ -152,4 +152,14 @@ and Sonnet 5.5 (38). It is not an error by the evidence available here.
 
 ## Predictions vs outcome
 P1 confirmed. P2 confirmed (M2), and M3 showed more breadth than predicted.
-P3 confirmed (M4). P4 pending verify-jit. P5 confirmed (F2; both pre-existing).
+P3 confirmed (M4). P4 confirmed (95/95 both profiles). P5 confirmed (F2; both pre-existing).
+
+## Verdict
+MERGEABLE. No blocker, no major. The new test does what it claims. It
+catches TEST-02's mutation, a second imm-form defect, and a register-form
+defect that all four existing tests miss. Its reference side is proven to be
+the interpreter (M5). The refactor leaves the existing four cases
+equivalent. No non-test line in src/ changed. Gate 95/95 debug and release on
+Darwin arm64; jit-linux-arm has not run (no PR yet). F1 and F2 are wording
+fixes. F3 is a cheap, strongly recommended follow-up that makes F1's wording
+true.

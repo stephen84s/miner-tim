@@ -430,10 +430,12 @@
 
 ## Current task
 
-**NET-13 — Keep the pool's nonce byte 42 in NiceHash mode (#66).**
-Completed. Behind xmrig-proxy's nicehash mode the nonce write now leaves
-`blob[42]` to the pool, so shares are no longer rejected for byte 42. Non-NiceHash
-mode is unchanged. Not established: no live NiceHash pool was probed, and CI has not run. See [`tasks/NET-13.md`](tasks/NET-13.md).
+**PERF-03 — Precompute the IMUL_RCP reciprocal and prefetch the mix block for dataset builds (#68).**
+Completed. The superscalar reciprocal is computed once per instruction, not once per
+dataset item. Bit-identity holds against main on a full-dataset digest. Issue #68 stays
+open: its acceptance criterion (interleaved build times, n >= 3, quiet machine) is not met,
+and no build-time gain is claimed. Not established: an end-to-end speed-up, any prefetch
+benefit, and CI, which has not run. See [`tasks/PERF-03.md`](tasks/PERF-03.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

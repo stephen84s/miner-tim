@@ -8826,3 +8826,82 @@ Inferred, not observed:
 **Review (Sonnet, pr-reviewer, round 1): approve; 0 blocker, 0 major; 0 false positives.**
 
 Ledger `REVIEW_TEST04.md`, final commit `07d2b32` (`git show 07d2b32:REVIEW_TEST04.md`; the branch copy is removed before merge). Sealed predictions, written before the review: the injection-only cause would be accepted; `drop(conn)` might not disconnect the channel (a receiver holding an `Arc`), so the drain would hit the 10 s guard; the drain assert would be unproven by the implementer's break-test; the second flake would be left alone; the change would be mergeable. Materialised: the injection-only cause was accepted (INFO, no direct repro); the drain assert was unproven (confirmed, then proven by the reviewer's mutation); the second flake was correctly out of scope; mergeable. Did not materialise: `drop(conn)` holding the channel open. Each test finishes in 0.00 s and the guard is never reached. Unpredicted: the LOW `max_conns` dependency above, documented in `83ca92e`. Missed: nothing known.
+
+### PERF-03 (2026-12-10): Precompute the IMUL_RCP reciprocal once per superscalar instruction and prefetch the mix block (#68, left open)
+
+**Request / Goal**
+
+GitHub #68, the dataset-build speedups from RESEARCH-03. `execute_superscalar` called `randomx_reciprocal(imm32)` on every IMUL_RCP instruction of every program it ran, and `init_dataset_item` ran each program without first prefetching the cache mix block that the next step reads. This change computes the reciprocal once, when the instruction is built, and adds the prefetch that upstream issues.
+
+**#68 stays open.** Its acceptance criterion asks for dataset build time before and after, interleaved, with n >= 3. That measurement has not been made on a quiet machine, so the criterion is not met. Review finding F4 recorded this; it is deferred, not waived.
+
+**Behaviour changes**
+
+- **Precomputed reciprocal.** `SuperscalarInstruction` (`src/randomx/superscalar.rs:17-44`) gains a private field `reciprocal: u64`. Only the new constructor `SuperscalarInstruction::new` sets it, and only for IMUL_RCP (opcode 13); other opcodes store 0, because they may carry `imm32 == 0`, which `randomx_reciprocal` rejects. `imm32` still holds the divisor. The struct grows from 8 to 16 bytes (lead's measurement, not re-run here).
+- **Single constructor.** `to_output` (`superscalar.rs:443-449`), the generator's only construction site, now calls `new`. Inside the module, `new` is the only place the struct is built.
+- **Executor.** The IMUL_RCP arm of `execute_superscalar` (`superscalar.rs:716-741`) multiplies by `inst.reciprocal`. It carries a `debug_assert_eq!` against `randomx_reciprocal(imm32)`. That assert is compiled out in release builds, so the release path has no runtime check of the stored value.
+- **Prefetch.** `prefetch_mix_block` (`src/randomx/dataset.rs:43-60`) issues `prfm pldl1strm` on aarch64 and does nothing elsewhere. `init_dataset_item` (`dataset.rs:78-80`) calls it on the mix block's address before each `execute_superscalar`. **This has no measured effect.** It is kept for parity with upstream (`src/intrin_portable.h:430-432`, `src/dataset.cpp:177-181`, as cited by the implementer). It is not a speed-up and this change does not claim one.
+- **Reference copies, test builds only.** `execute_superscalar_reference` (`superscalar.rs:743` on) and `init_dataset_item_reference` (`dataset.rs:94-128`) are `#[cfg(test)]`. They are the pre-#68 code, kept as the differential reference.
+- **Review F1, fixed in `0d4d510`.** `SuperscalarInstruction` had `#[derive(Default)]` and public fields, so a defaulted instruction edited into an IMUL_RCP would multiply by 0, and nothing stopped a caller from building one outside `new`. The `Default` derive is gone, the fields `opcode`, `dst`, `src`, `mod_` and `imm32` are `pub(crate)`, and the struct's doc warns not to change `opcode` or `imm32` after construction. No code path in the tree did this before the fix.
+
+**Files changed**
+
+From `git diff --numstat origin/main...HEAD`, with `REVIEW_PERF01.md` excluded (the reviewer's ledger, deleted before merge). Three files, 233 insertions and 14 deletions:
+
+- `src/randomx/superscalar.rs` (+76 −14): the struct field and `new` (17-44), the `to_output` call (443-449), the IMUL_RCP arm of `execute_superscalar` and the start of the `#[cfg(test)]` reference executor (hunk 718-748, reference fn at 743).
+- `src/randomx/dataset.rs` (+56): `prefetch_mix_block` (43-60), its call in `init_dataset_item` (78-80), and `init_dataset_item_reference` under `#[cfg(test)]` (94-128).
+- `src/randomx/tests.rs` (+101): new lines 359-459, in `mod dataset_tests` (opened at line 290). The helpers are `splitmix64` (361) and `run_both` (369). The tests are `precomputed_reciprocal_matches_reference_over_many_keys` (382), `precomputed_reciprocal_matches_reference_on_edge_divisors` (406) and `dataset_items_match_pre_change_reference` (433).
+
+Added by this entry: `AUDIT.md` (this entry), `tasks/PERF-03.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`.
+
+Commits on the branch, oldest first: `52b8358` (precomputed reciprocal, implementer, Opus), `547bba3` (prefetch, same implementer), `0d4d510` (review F1 and F6, lead). `4cadc21` is a merge of `origin/main` into the branch and carries no change of its own. Ledger commits: `d1a7c2d`, `5acc2da`, `f58fe89`, `461dbba` (the last, cited below).
+
+**Verification Performed**
+
+Observed, with the results as reported by whoever ran them. This entry's author did not re-run any of them.
+
+- **Full-dataset digest, implementer.** Key `test key 000`, all 34,078,720 items: digest `f3b3b0049b56cb5e`, identical on main, on the reciprocal change alone, and on both changes.
+- **Full-dataset digest, reviewer.** Key `test key 001`, 1,138,024 items: digest `36e44e5e7a2bc5d5`, identical between main and the branch.
+- **New tests, implementer.** The three `dataset_tests` tests cover 64 keys x 8 programs x 8 register sets, edge divisors built through the same constructor, and all 8 words of 4,126 dataset items including chunk boundaries.
+- **Suite, implementer.** Full release lib 229 passed and bin 22 passed. Clippy clean on aarch64 and on `x86_64-apple-darwin`.
+- **Suite, lead, after `0d4d510`.** `dataset_tests`: 7 passed. Clippy clean on aarch64.
+- **Suite, reviewer.** 26 release tests and 15 debug tests pass, including the full-dataset upstream known-answer tests.
+- **Break-tests, implementer.** Mutation A, `imm32 + 1` in `new`: all 7 tests fail. The run mode is not recorded, so in a debug build the `debug_assert` may have been the failing check. Mutation B, wrong only for divisor `0xffffffff`: only the edge-divisor test fails.
+- **Break-tests, reviewer.** Mutation MA, release build, reciprocal wrong only for divisors above 2^31: 12 tests fail. Mutation MB, debug build, an executor-side fault the `debug_assert` cannot see: 12 tests fail, at their own assertions.
+- **`./scripts/mutants.sh 'in execute_superscalar$'`.** 20 of 20 mutants caught. `cargo-mutants` generates no mutants for `new`, so the constructor has no mutation coverage beyond the break-tests above.
+- **Timing, observed.** The only quotable figure is a deterministic count: 2.9% fewer retired instructions per dataset item with the reciprocal change. The lead ran this; the command is not in the brief and is not reproduced here.
+- **Timing, observed, under load.** Load average about 400 on 12 cores. A per-item A/B on cycles, ten pairs: median ratio 0.971, range 0.910 to 1.042, nine of ten pairs faster. The brief does not name the two arms; they are read here as main against the branch, since the second comparison is named separately.
+- **Timing, observed, under load, prefetch.** Prefetch against reciprocal-only, cycles: median ratio 1.002, five of ten pairs faster.
+- **Full builds, observed, under load.** Three single full builds per arm. Each arm has n = 1 under this load, so these are not a measurement and are not reported as a result.
+
+Inferred, not observed:
+
+- The pairing of the two A/B arms in the under-load bullet above, which is read from the brief rather than stated in it.
+
+**Not Established**
+
+- Any reduction in end-to-end dataset build time. The 2.9% is an instruction count, not a build time, and the cycle ratio under load is not a quiet-machine result.
+- Any benefit from the prefetch. The measured ratio, 1.002 across ten pairs, shows no effect the method could detect. It is kept for upstream parity only.
+- Dataset build time on an idle machine, which #68's acceptance criterion requires.
+- The gap to xmrig's dataset build. The lead's figures are about 46 s here against about 3.6 s for xmrig. The gap is not closed by this change, and the method behind those figures is not recorded here.
+- Linux-target clippy.
+- CI. There is no pull request for this branch, so CI has not run.
+- A full test run on the branch after the merge of `origin/main` at `4cadc21`. The reviewer's ledger asks for one. The brief records the lead's `dataset_tests` run and clippy on aarch64, not a full suite.
+- Whether a stale reciprocal could reach a release build undetected. The release build has no check; only the tests and the digests above guard it.
+
+**Review (Opus, pr-reviewer with model override, round 1): mergeable; 0 blocker, 0 major; 0 false positives.**
+
+Ledger `REVIEW_PERF01.md`, final commit `461dbba` (`git show 461dbba:REVIEW_PERF01.md`; the branch copy is removed before merge).
+
+Findings:
+
+- **F1 (minor, latent), fixed in `0d4d510`.** The invariant that every IMUL_RCP carries its reciprocal rested on convention, as described under F1 above. No current path broke it.
+- **F2 (note), no change.** The `debug_assert` is active only in debug builds. The reviewer judged this acceptable because every reachable instruction goes through `new`, and it is the reason F1 mattered.
+- **F3 (minor), handled in this entry.** The prefetch commit `547bba3` makes no speed claim and has no measurement. This entry says so: the prefetch has no measured effect.
+- **F4 (minor), deferred.** The acceptance criterion of #68 is unmet as written. #68 stays open.
+- **F5 (minor), fixed by renaming.** The task ID PERF-01 collided with the completed PERF-01 task. This work is PERF-03.
+- **F6 (nit), fixed in `0d4d510`.** The operation-count wording in a field's documentation was wrong.
+
+Sealed predictions, written before the review by the lead: no wrong-hash defect (matched); the prefetch would be dropped or left unclaimed (matched: kept, with no claim); a bypass of `new` (materialised only as the latent F1); the `debug_assert` would be release-only (matched as F2); the x86_64 `cfg` would be fine (matched); a trailer nit (not raised).
+
+False positives: 0. Missed: nothing known. No round 2 is recorded. The `0d4d510` fixes were checked by the lead, not by a second reviewer.

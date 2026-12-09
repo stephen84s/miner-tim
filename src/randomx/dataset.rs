@@ -70,6 +70,41 @@ pub fn init_dataset_item(
     rl
 }
 
+/// The pre-#68 `init_dataset_item`, verbatim apart from its name and its
+/// executor: no prefetch, and `execute_superscalar_reference`, which recomputes
+/// every IMUL_RCP reciprocal from `imm32`. The independent reference the
+/// dataset differential test compares `init_dataset_item` against.
+#[cfg(test)]
+pub(crate) fn init_dataset_item_reference(
+    cache_memory: &[u8],
+    programs: &[SuperscalarProgram; 8],
+    item_number: u64,
+) -> [u64; 8] {
+    use super::superscalar::execute_superscalar_reference;
+
+    let mut rl = [0u64; 8];
+    let mut register_value = item_number;
+
+    rl[0] = (item_number.wrapping_add(1)).wrapping_mul(SUPERSCALAR_MUL0);
+    for i in 0..7 {
+        rl[i + 1] = rl[0] ^ SUPERSCALAR_ADD[i];
+    }
+
+    for i in 0..CACHE_ACCESSES {
+        let mix_offset = get_mix_block_offset(register_value);
+
+        execute_superscalar_reference(&mut rl, &programs[i]);
+
+        for q in 0..8 {
+            rl[q] ^= load64_native(cache_memory, mix_offset + 8 * q);
+        }
+
+        register_value = rl[programs[i].address_register];
+    }
+
+    rl
+}
+
 // ============================================================================
 // Full dataset (precomputed, ~2 GiB)
 // ============================================================================

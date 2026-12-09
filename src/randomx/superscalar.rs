@@ -3,7 +3,16 @@
 
 use super::blake2gen::Blake2Generator;
 
-/// A single SuperscalarHash instruction (8 bytes).
+/// Opcode of IMUL_RCP in a generated `SuperscalarInstruction`.
+const OPCODE_IMUL_RCP: u8 = SsType::IMUL_RCP as u8;
+
+/// A single SuperscalarHash instruction.
+///
+/// The first five fields are the reference implementation's 8-byte
+/// instruction, unchanged; `test_superscalar_program_generation` hashes exactly
+/// those bytes, which is why `imm32` keeps the divisor rather than being
+/// rewritten to a cache index the way upstream's `initCache` does
+/// (tevador/RandomX `src/dataset.cpp:127-137`).
 #[derive(Clone, Debug, Default)]
 pub struct SuperscalarInstruction {
     pub opcode: u8,
@@ -11,6 +20,26 @@ pub struct SuperscalarInstruction {
     pub src: u8,
     pub mod_: u8,
     pub imm32: u32,
+    /// `randomx_reciprocal(imm32)` for an IMUL_RCP instruction, 0 otherwise.
+    /// Computed once, in `new`, so `execute_superscalar` does not repeat two
+    /// 64-bit divides for every IMUL_RCP of every one of the 34,078,720
+    /// dataset items (issue #68). Private so the only way to set it is `new`.
+    reciprocal: u64,
+}
+
+impl SuperscalarInstruction {
+    /// Build an instruction, precomputing the IMUL_RCP reciprocal.
+    ///
+    /// Only IMUL_RCP gets one: other opcodes may legitimately carry
+    /// `imm32 == 0`, which `randomx_reciprocal` rejects.
+    pub fn new(opcode: u8, dst: u8, src: u8, mod_: u8, imm32: u32) -> Self {
+        let reciprocal = if opcode == OPCODE_IMUL_RCP {
+            randomx_reciprocal(imm32)
+        } else {
+            0
+        };
+        SuperscalarInstruction { opcode, dst, src, mod_, imm32, reciprocal }
+    }
 }
 
 /// A SuperscalarHash program.
@@ -409,13 +438,13 @@ impl WorkingInstruction {
     }
 
     fn to_output(&self) -> SuperscalarInstruction {
-        SuperscalarInstruction {
-            opcode: self.info.inst_type as u8,
-            dst: self.dst as u8,
-            src: if self.src >= 0 { self.src as u8 } else { self.dst as u8 },
-            mod_: self.mod_,
-            imm32: self.imm32,
-        }
+        SuperscalarInstruction::new(
+            self.info.inst_type as u8,
+            self.dst as u8,
+            if self.src >= 0 { self.src as u8 } else { self.dst as u8 },
+            self.mod_,
+            self.imm32,
+        )
     }
 }
 
@@ -683,6 +712,37 @@ pub fn generate_superscalar(generator: &mut Blake2Generator) -> SuperscalarProgr
 
 /// Execute a SuperscalarHash program on 8 registers.
 pub fn execute_superscalar(r: &mut [u64; 8], prog: &SuperscalarProgram) {
+    for inst in &prog.instructions {
+        let dst = inst.dst as usize;
+        let src = inst.src as usize;
+        match inst.opcode {
+            0 /* ISUB_R */ => r[dst] = r[dst].wrapping_sub(r[src]),
+            1 /* IXOR_R */ => r[dst] ^= r[src],
+            2 /* IADD_RS */ => r[dst] = r[dst].wrapping_add(r[src] << ((inst.mod_ >> 2) % 4)),
+            3 /* IMUL_R */ => r[dst] = r[dst].wrapping_mul(r[src]),
+            4 /* IROR_C */ => r[dst] = r[dst].rotate_right(inst.imm32),
+            5 | 7 | 9 /* IADD_Cx */ => r[dst] = r[dst].wrapping_add(inst.imm32 as i32 as i64 as u64),
+            6 | 8 | 10 /* IXOR_Cx */ => r[dst] ^= inst.imm32 as i32 as i64 as u64,
+            11 /* IMULH_R */ => r[dst] = ((r[dst] as u128).wrapping_mul(r[src] as u128) >> 64) as u64,
+            12 /* ISMULH_R */ => r[dst] = ((r[dst] as i64 as i128).wrapping_mul(r[src] as i64 as i128) >> 64) as u64,
+            OPCODE_IMUL_RCP => {
+                // A stale or missing precompute would silently corrupt every
+                // dataset item; the share verifier cannot see it, because both
+                // of its VMs read the same dataset. Checked in debug builds.
+                debug_assert_eq!(inst.reciprocal, randomx_reciprocal(inst.imm32));
+                r[dst] = r[dst].wrapping_mul(inst.reciprocal)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The pre-#68 executor, verbatim apart from its name: it recomputes the
+/// reciprocal from `imm32` on every IMUL_RCP and never reads the precomputed
+/// field. Kept only as the independent reference the differential tests
+/// compare `execute_superscalar` against.
+#[cfg(test)]
+pub(crate) fn execute_superscalar_reference(r: &mut [u64; 8], prog: &SuperscalarProgram) {
     for inst in &prog.instructions {
         let dst = inst.dst as usize;
         let src = inst.src as usize;

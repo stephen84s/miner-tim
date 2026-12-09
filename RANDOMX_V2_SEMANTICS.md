@@ -604,7 +604,7 @@ blob format; the §7.1/7.2 vectors are sufficient for correctness.
   `Algorithm::RX_V2 → &RandomX_MoneroConfigV2` (the config quoted in §0).
 - Selection is by the **job's `algo` field from the pool**, not by blob major-version sniffing;
   xmrig advertises its supported-algo list in the stratum login and the pool tags each job
-  `"algo":"rx/2"`. (MinerTim currently hard-sends `"algo":"rx/0"` in login — for v2 we must at
+  `"algo":"rx/2"`. (MinerTim currently hard-sends `"algo":["rx/0"]` in login — for v2 we must at
   minimum honour a per-job `algo` and pick the VM version from it; blob byte 0 ≥ 17 is a
   cross-check, not the trigger xmrig uses.)
 - Wire format for submits: see §5.2 (result = commitment, `commitment` = raw hash).

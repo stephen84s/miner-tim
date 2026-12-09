@@ -112,7 +112,7 @@ name what you are handing off.
   `calculate_hash_pipelined`; nonces are interleaved (`nonce += thread_count`);
   a new job with a changed seed reinitialises the VM.
 - **Stratum.** Newline-delimited JSON-RPC 2.0 over TCP, TLS via rustls +
-  webpki-roots. Login carries `"algo":"rx/0"` and an `agent` string that is
+  webpki-roots. Login carries `"algo":["rx/0"]` (an array; supportxmr rejects a string, #77) and an `agent` string that is
   `concat!("MinerTim/", env!("CARGO_PKG_VERSION"))` — **it tracks
   `Cargo.toml`, it is not the literal `MinerTim/1.0`.** A stale version
   string in a diff or a claim is a real finding. Keepalive fires every 60s.

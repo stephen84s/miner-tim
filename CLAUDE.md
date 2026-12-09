@@ -430,11 +430,12 @@
 
 ## Current task
 
-**SEC-04 — Several TLS certificate pins accepted for supportxmr (#64).**
-Completed on branch `sec-04-multipin`, not yet merged. `--tls-fingerprint` takes
-a comma-separated list, because `pool.supportxmr.com` is round-robin over three
-certificates. supportxmr still refuses logins that send `algo` as a string
-(#77), so it is not minable yet. See [`tasks/SEC-04.md`](tasks/SEC-04.md).
+**NET-11 — Login sends `algo` as an array (#77); jobs for another algorithm refused (#67).**
+Completed. The login sends
+`"algo": ["rx/0"]`, which supportxmr requires, and a job for any other
+algorithm is refused. With SEC-04's pins, a live run logged in to supportxmr:443 and
+received a job on all six connects; share acceptance there is not yet shown. See
+[`tasks/NET-11.md`](tasks/NET-11.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the
@@ -658,7 +659,7 @@ would otherwise be the interpreter and the comparison would be vacuous
 
 ### Stratum Protocol (`pool_connection.rs`)
 - Newline-delimited JSON-RPC 2.0 over TCP; TLS via rustls + webpki-roots
-- Login: `{"method":"login","params":{"login":"<wallet>","pass":"x","agent":"MinerTim/<version>","algo":"rx/0"}}` — the agent string is `concat!("MinerTim/", env!("CARGO_PKG_VERSION"))` (`pool_connection.rs:249`), so it tracks `Cargo.toml`; it is **not** the literal `MinerTim/1.0`
+- Login: `{"method":"login","params":{"login":"<wallet>","pass":"x","agent":"MinerTim/<version>","algo":["rx/0"]}}` — the agent string is `concat!("MinerTim/", env!("CARGO_PKG_VERSION"))` (in `login()`), so it tracks `Cargo.toml`; it is **not** the literal `MinerTim/1.0`. `algo` is an **array**: supportxmr's pool software rejects a string (#77). A job whose `algo` is not an rx/0 alias is refused and withdraws the current job (#67)
 - Job: `{"blob":"<168hex>","target":"<8hex>","job_id":"..."}`
 - Submit: `{"method":"submit","params":{"job_id":"...","nonce":"<8hex>","result":"<64hex>"}}`
 - Keepalive: `{"method":"keepalived"}` every 60s

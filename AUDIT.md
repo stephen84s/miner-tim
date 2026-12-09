@@ -8886,7 +8886,7 @@ Inferred, not observed:
 - The gap to xmrig's dataset build. The lead's figures are about 46 s here against about 3.6 s for xmrig. The gap is not closed by this change, and the method behind those figures is not recorded here.
 - Linux-target clippy.
 - CI. There is no pull request for this branch, so CI has not run.
-- A full test run on the branch after the merge of `origin/main` at `4cadc21`. The reviewer's ledger asks for one. The brief records the lead's `dataset_tests` run and clippy on aarch64, not a full suite.
+- A Linux or x86_64 run of the full suite: it was run locally on Darwin arm64 only, after the final merge of `origin/main` (lib 237 passed, 3 ignored; bin 22 passed); CI covers the rest.
 - Whether a stale reciprocal could reach a release build undetected. The release build has no check; only the tests and the digests above guard it.
 
 **Review (Opus, pr-reviewer with model override, round 1): mergeable; 0 blocker, 0 major; 0 false positives.**

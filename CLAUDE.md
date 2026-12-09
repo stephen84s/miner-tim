@@ -509,7 +509,7 @@ crash — it silently returns wrong hashes and the pool rejects the shares.
 
 The gate that does cover it is `scripts/verify-jit.sh` — run by the `jit-macos`
 and `jit-linux-arm` CI jobs, and available locally through the two
-`make verify-jit*` targets: 94 tests — the JIT unit tests, the native-loop
+`make verify-jit*` targets: 95 tests — the JIT unit tests, the native-loop
 differential tests against the interpreter, and the known-answer vectors — in
 **both** the debug and release profiles. Debug matters because the native
 loop's `debug_assert!` guards (imm12/imm7 ranges, the CBRANCH forward-target

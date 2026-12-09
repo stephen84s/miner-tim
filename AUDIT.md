@@ -8905,3 +8905,73 @@ Findings:
 Sealed predictions, written before the review by the lead: no wrong-hash defect (matched); the prefetch would be dropped or left unclaimed (matched: kept, with no claim); a bypass of `new` (materialised only as the latent F1); the `debug_assert` would be release-only (matched as F2); the x86_64 `cfg` would be fine (matched); a trailer nit (not raised).
 
 False positives: 0. Missed: nothing known. No round 2 is recorded. The `0d4d510` fixes were checked by the lead, not by a second reviewer.
+
+### TEST-03 (2026-12-10): The native loop is compared against the interpreter for ISUB_R imm32 = 0x80000000 (#78)
+
+**Request / Goal**
+
+Issue #78, a follow-up to TEST-02 (#71). TEST-02 pinned upstream RandomX#326 (`ISUB_R` with src == dst and imm32 = 0x80000000) on the interpreter and the body JIT, but not through the native loop, which is the default mining path. The issue proposed adding one case to the existing native-loop tests. That would not have caught the defect. `assert_paths_agree_with` used the body JIT as its reference, and the body JIT shares `emit_isub_r` with the native loop through `emit_body`, so an emitter defect breaks both sides alike. Lead, verified: all four existing native-loop tests passed under TEST-02's mutation. Goal: a native-loop case whose reference does not share the emitter.
+
+**Behaviour changes**
+
+Test-only. No non-test line changed. The only `src/` file in the branch diff is `src/randomx/tests.rs`, inside `mod native_loop_diff_tests`.
+
+- `Reference::{BodyJit, Interpreter}` and `assert_native_loop_matches(.., reference)` (`src/randomx/tests.rs` 1136–1173). `Interpreter` passes no JIT to the reference side, so the reference runs `execute_bytecode`. `assert_paths_agree_with` (1115–1122) now delegates with `Reference::Interpreter`, so the four existing cases compare the native loop against the interpreter (review F3, commit `4835451`).
+- `native_loop_at_the_c1_worst_case_dataset_address` (1317–1320) keeps one body-JIT comparison in addition to the interpreter one, so a failure can be sorted into scaffolding (both differ) or a shared emitter (only the interpreter differs).
+- New test `native_loop_isub_r_imm_i32_min_matches_interpreter` (fn at 1432; doc comment 1410–1431). It writes `[23, 3, 3, 0, 0x00, 0x00, 0x00, 0x80]` into slot 255 (`RANDOMX_PROGRAM_SIZE - 1`, byte offset `128 + 255 * 8`) of `make_program_bytes(5)`. Opcode 23 is the first `ISUB_R` opcode, dst 3 == src 3 selects the immediate form. It asserts the decoded instruction (`IsubR`, dst 3, src 8, imm `0xFFFF_FFFF_8000_0000`) and compares the native loop with the interpreter for 1, 2 and 3 iterations.
+- Slot 255 is the last slot. CBRANCH only jumps backwards, so the last instruction runs in every iteration, and nothing after it can overwrite `dst` before the register file is compared.
+- The new test is a whole-program comparison for seed 5, not only a pin on slot 255. A failure may come from another instruction's emitter (doc comment, review F4).
+
+**Files Changed**
+
+From `git diff --stat origin/main...HEAD`, with `REVIEW_TEST03.md` excluded (the reviewer ledger, to be removed before merge). The branch diff before this entry was 8 files, +102 −16:
+
+- `src/randomx/tests.rs`, +88 −5: imports at 1074–1076 (`InstructionType` added); `assert_paths_agree_with` delegation at 1121; `Reference` enum and `assert_native_loop_matches` at 1136–1173; the body-JIT comparison in the pinned-extreme test at 1317–1320; the new test at 1410–1457 (doc 1410–1431, fn 1432).
+- `scripts/verify-jit.sh`, +7 −4: the `native_loop_diff_tests::` description at 37–44 (five cases: four against the body JIT, one against the interpreter); the exact-count comment at 64–67 (`67 jit unit + 5 differential + 16 + 2 + 2 + 3`); `EXPECTED_PASSES=95` at line 68.
+- `.github/workflows/jit.yml`, +2 −2: comments at lines 22 and 173, 94 → 95.
+- `CLAUDE.md`, +1 −1: line 512, the platform-coverage "94 tests" → "95 tests".
+- `RELEASING.md`, +1 −1: line 59, "94 tests" → "95 tests".
+- `.claude/agents/_shared-context.md` (line 77), `.claude/agents/ci-reviewer.md` (line 56), `.claude/agents/jit-reviewer.md` (line 85): 94 → 95, one line each.
+- Record files, from this entry: `AUDIT.md` (this entry), `tasks/TEST-03.md` (new), `tasks/README.md` (one line), `CLAUDE.md` (the Current task section).
+
+Commits on the branch, oldest first: `b5550fe` (the test case and the `Reference` refactor, implementer), `f76d329` (gate count 94 → 95 and the `verify-jit.sh` filter comment), `de9b624` through `2f04f73` (reviewer ledger commits, `REVIEW_TEST03.md`), `4835451` (review F3 and F4, the four existing cases switched to the interpreter and the F4 doc sentence). `11fb5f8` merges `origin/main`.
+
+**Verification Performed**
+
+Observed, with the commands and results recorded by whoever ran them:
+
+- Implementer, before F3 (tree at `f76d329`): `make verify-jit` printed GATE PASSED on Darwin arm64, 95 passed in debug and 95 in release.
+- Reviewer, same pre-F3 tree, another run of `make verify-jit`: GATE PASSED, 95 in both profiles.
+- Implementer break-test, TEST-02's defect (the immediate path negates the immediate in 32 bits and adds): the new test fails. Native r[3] = 13688477218183675697, interpreter r[3] = 13688477222478642993. The difference is exactly 2^32.
+- Reviewer break-tests, on the pre-F3 tree, where the four existing tests still used the body JIT:
+  - M1, TEST-02's defect: the new test fails, the four existing tests pass.
+  - M2, the immediate zero-extended (`ibc.imm & 0xFFFF_FFFF`): the new test fails, the four existing tests pass. Both M1 and M2 compute r − 2^31 instead of r + 2^31.
+  - M3, register-form `ISUB_R` operand swap (`sub_reg(dst, src, dst)`): the new test fails and all four existing tests pass. This is a defect the old tests missed.
+  - M4, native-loop scaffolding (`emit_iteration_post` reads `read_reg2` twice for spMix2): the new test and three existing tests fail (`c1`, `matches_interpreter`, `full_program`). `zero_iterations` passes, as expected, since it runs no iteration.
+  - M5, interpreter-side `IsubR` changed to `wrapping_add`: only the new test fails. This shows the old reference never ran `execute_bytecode`.
+- Reviewer, switch measured in a scratch copy (M6): with the four existing cases flipped to the interpreter, all five tests pass, and the flipped tests catch M3. Cost, one sample each: release 170 s switched against a 196 s baseline, which the reviewer read as within noise; the 2048-iteration test in debug went from 482.6 s to 507.3 s.
+- Lead, after F3 (tree at `4835451`): `cargo test --release --lib native_loop_diff_tests`: 5 passed. `cargo clippy` clean.
+
+**Review (Opus, jit-reviewer, round 1): mergeable; 0 blocker, 0 major; 0 false positives.**
+
+Ledger `REVIEW_TEST03.md`, final commit `2f04f73` (`git show 2f04f73:REVIEW_TEST03.md`; the branch copy is removed before merge). The verdict was on `b5550fe` and `f76d329`. F3 was adopted afterwards in `4835451`.
+
+Sealed predictions P1–P5 were written before any run. All were confirmed. M3's breadth exceeded P2.
+
+Findings:
+
+- **F1** (minor): the docs and test comments said the differential tests compare against the interpreter, which was true only for the new test. Made true by F3.
+- **F2** (nit): two stale "92" counts predate the branch and were left: `PERF1_CRITERION.md:91` (a dated measurement note) and `AIDLC_MIGRATION_PLAN_RESEARCH.md:483`. Dated `tasks/*.md` records were correct as history. Every live gate statement reads 95.
+- **F3** (recommended, adopted in `4835451`): flip the four existing cases to `Reference::Interpreter`. M3 passed all four body-JIT tests, so a register-form defect was caught only by the new test.
+- **F4** (nit, done in `4835451`): the new test's doc comment now says it is a whole-program comparison, not only a pin on slot 255.
+
+Lead's sealed predictions: the shared-emitter blind spot was confirmed. The doc overstatement was flagged as minor (matched F1). The `Reference` refactor was behaviour-identical (matched). The slot-255 argument might be challenged; it was not (CBRANCH only jumps backwards, so slot 255 runs once per iteration). A missed gate-count mention: the only stale counts were the two pre-existing ones in F2. False positives: 0. Missed: nothing known.
+
+**Not Established**
+
+- `jit-linux-arm`. Every result above is Darwin arm64. CI runs only where a pull request exists, and the lead opens it.
+- The break-tests M1–M5 ran on the pre-F3 tree. No break-test was run on the committed tree at `4835451`. The M6 switch was measured in a scratch copy, not as committed.
+- The full `make verify-jit` has not been re-run since F3. The lead ran only the `native_loop_diff_tests` filter in release, and no debug run after F3.
+- `./scripts/mutants.sh` was not run on this change. `cargo-mutants` does not generate the TEST-02 mutation (lead's statement, not re-checked here).
+- The timing figures are one sample each, and the release pair (170 s switched, 196 s baseline) is not established as noise.
+- The share verifier compares two users of `emit_body` (LIVE-01). That is out of scope here, and the same shared-emitter blind spot may apply there.

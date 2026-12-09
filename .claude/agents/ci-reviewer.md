@@ -53,7 +53,7 @@ fail, and does it fail for the right reason?"**
    Never conclude a gate works because it passed.
 2. **Do the commands actually exist and mean what the change says?** Check flags
    and target names against the `Makefile` and the scripts, not against their
-   names. `make verify-jit` runs 94 tests in both profiles with an exact-count
+   names. `make verify-jit` runs 95 tests in both profiles with an exact-count
    assertion; verify any claim about it.
 3. **Required-check names must match exactly.** Branch protection matches
    contexts by string. A typo means the check never reports and the PR blocks

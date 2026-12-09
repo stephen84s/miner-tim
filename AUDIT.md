@@ -8570,7 +8570,7 @@ Missed: nothing known yet at the time of writing.
 
 - **supportxmr end to end: connection and login established, share acceptance not.** The lead ran this branch's release binary against `pool.supportxmr.com:443` with SEC-04's three pins, six consecutive connects on 2026-12-09 (1 thread, each killed after about 7 s). All six logged `Connected to pool (TLS)`, `Login successful` and an `Initial job`, across what the round-robin handed out. That demonstrates #64 and #77 together on the real pool. What it does not show is a full dataset build, a share found, submitted and **accepted**: that takes the ~46 s dataset build plus time to find a share at difficulty 75,000, and needs a longer run. Not established.
 - **Live mid-session algorithm switch.** No pool was available to probe for a job that changes algorithm after login. The withdraw path is exercised by a test, not by a live pool.
-- **CI** has not run on this branch. CI runs only on pull requests, and none is open yet.
+- **CI** results are the PR's five required checks, which must be green to merge; this entry was written before they ran, so they are not recorded here.
 - **xmrig line numbers.** The brief cites `Client.cpp` L806-818. The code comment at `src/pool_connection.rs:1238` cites L808-815. The two disagree; the brief's figure is recorded here as the lead's, and the discrepancy is not resolved.
 - **R2-4 is untested**, and the malformed-job warning term it covers is unexercised.
 - **Absent `algo` as rx/0** after the v2 fork is a wrong-hash path (F8, #80), not fixed here.
@@ -8621,7 +8621,7 @@ Corrections made during review, before this entry:
 
 **Review (Opus, jit-reviewer, round 1): mergeable; 0 blocker, 0 major; 0 false positives.**
 
-Ledger `REVIEW_TEST02.md`, final commit `LEDGER_SHA_TBD` (`git show LEDGER_SHA_TBD:REVIEW_TEST02.md`; the branch copy is removed before merge). Sealed predictions were written before the reviewer was spawned. Predicted: native-loop coverage of the edge case only by code reading (minor); the src == dst → src = 8 decode not pinned by a test; mergeable. Result: the native-loop gap was confirmed and filed as M3 (predicted). The decode prediction did not materialise: the reviewer verified `vm.rs:613–619` sign-extends the same way, so there is nothing to pin. Mergeable held.
+Ledger `REVIEW_TEST02.md`, final commit `7f28d96` (`git show 7f28d96:REVIEW_TEST02.md`; the branch copy is removed before merge). Sealed predictions were written before the reviewer was spawned. Predicted: native-loop coverage of the edge case only by code reading (minor); the src == dst → src = 8 decode not pinned by a test; mergeable. Result: the native-loop gap was confirmed and filed as M3 (predicted). The decode prediction did not materialise: the reviewer verified `vm.rs:613–619` sign-extends the same way, so there is nothing to pin. Mergeable held.
 
 Findings:
 
@@ -8634,7 +8634,7 @@ False positives: 0. Missed: nothing known yet.
 
 **Not Established**
 
-- Linux aarch64. `jit-linux-arm` has not run on this branch, and CI runs only on pull requests, so nothing here has been run on Linux. Every result above is Darwin arm64.
+- Linux aarch64: every result recorded above is Darwin arm64. `jit-linux-arm` is one of the PR's required checks and must be green to merge, but its result is not recorded here.
 - The native-loop execution of the edge case. The native loop was reviewed by code reading only (the same `emit_body` path). No test executes the edge case through it. Filed as #78.
 - That the defect is absent from the production build by any measure other than these tests. The break-tests show the tests would catch it; they do not show the current code is correct on hardware other than the one tested.
 - The `mutants.sh` run is not evidence for this change (see Verification Performed).

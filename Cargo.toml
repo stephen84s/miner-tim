@@ -25,6 +25,10 @@ ctrlc = "3.4"
 parking_lot = "0.12.5"
 
 [dev-dependencies]
+# Already in the tree under parking_lot (same 0.9.x, one global parking table).
+# Named so the #44 fairness test can observe a thread parked on the stream
+# lock with a Skip-only `unpark_filter`, instead of guessing with a sleep (#84).
+parking_lot_core = "0.9.12"
 # default-features off drops plotters/rayon/html-report — we only need timing.
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 

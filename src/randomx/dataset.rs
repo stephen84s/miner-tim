@@ -40,6 +40,24 @@ fn get_mix_block_offset(register_value: u64) -> usize {
     ((register_value & CACHE_LINE_MASK) as usize) * CACHE_LINE_SIZE
 }
 
+/// Hint that the cache mix block at `addr` will be read soon.
+///
+/// A prefetch cannot change any result and cannot fault, whatever the address.
+/// `pldl1strm` is what upstream's `rx_prefetch_nta` emits on aarch64
+/// (tevador/RandomX `src/intrin_portable.h`). On other targets — x86_64 runs
+/// the interpreter only, in CI — it is a no-op.
+#[inline(always)]
+fn prefetch_mix_block(addr: *const u8) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: PRFM is a hint: it neither reads architectural state into a
+    // register nor faults on an invalid address.
+    unsafe {
+        std::arch::asm!("prfm pldl1strm, [{addr}]", addr = in(reg) addr, options(nostack, readonly, preserves_flags));
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = addr;
+}
+
 /// Compute a single dataset item from cache in light mode.
 /// Returns 64 bytes (8 × u64).
 pub fn init_dataset_item(
@@ -57,6 +75,9 @@ pub fn init_dataset_item(
 
     for i in 0..CACHE_ACCESSES {
         let mix_offset = get_mix_block_offset(register_value);
+        // The mix block's address is known before the program runs, so start
+        // the load now; upstream does the same (`src/dataset.cpp:177-181`).
+        prefetch_mix_block(cache_memory.as_ptr().wrapping_add(mix_offset));
 
         execute_superscalar(&mut rl, &programs[i]);
 

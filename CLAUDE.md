@@ -430,11 +430,12 @@
 
 ## Current task
 
-**SEC-04 — Several TLS certificate pins accepted for supportxmr (#64).**
-Completed on branch `sec-04-multipin`, not yet merged. `--tls-fingerprint` takes
-a comma-separated list, because `pool.supportxmr.com` is round-robin over three
-certificates. supportxmr still refuses logins that send `algo` as a string
-(#77), so it is not minable yet. See [`tasks/SEC-04.md`](tasks/SEC-04.md).
+**NET-11 — Login sends `algo` as an array (#77); jobs for another algorithm refused (#67).**
+Completed. The login sends
+`"algo": ["rx/0"]`, which supportxmr requires, and a job for any other
+algorithm is refused. With SEC-04's pins, a live run logged in to supportxmr:443 and
+received a job on all six connects; share acceptance there is not yet shown. See
+[`tasks/NET-11.md`](tasks/NET-11.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

@@ -8503,3 +8503,74 @@ Missed: nothing known yet.
 - CI has not run on this branch. CI runs only on pull requests, and none is open yet.
 - The accept-all break-test was done by hand; cargo-mutants never exercised that mutant.
 - `Makefile:19` still shows the stale `CN=mining.pool` record. The `mining.conf.example` record is not claimed corrected here.
+
+### NET-11 (2026-12-09): login sends `algo` as an array (#77); a job for another algorithm is refused and withdrawn (#67)
+
+**Request / Goal**
+
+Two issues, both against the pool protocol. **#77** was filed from SEC-04's Opus review (F1). supportxmr's new backend (go-crypto-pool) rejects every login whose `algo` is a string: `invalid login params: json: cannot unmarshal string into Go struct field LoginRequest.algo of type []string`, on :443 and :3333. Because the README's default pool is supportxmr, the default pool could not be mined on from `main` at all. **#67** was the other half: a job whose `algo` names something other than xmrig's rx/0 aliases was being mined as rx/0 anyway, so every share against it would be wrong and the share verifier cannot catch it (both of its paths compute rx/0). This entry covers both fixes, the lead's round-1 fixes, and the round-2 review.
+
+**Behaviour changes**
+
+- **Login** sends `"algo": ["rx/0"]` (an array), not the string `"rx/0"`. The form is xmrig's (`Network.cpp` @v6.27.0 L187-208, per the lead's brief) and xmrig-proxy's STRATUM_EXT spec.
+- **Job parsing.** A new helper `job_algo_unsupported` (`src/pool_connection.rs:1648`) returns the offending name when a job's `algo` is present and is not one of xmrig's rx/0 aliases: `rx/0`, `randomx/0`, `randomx`, `rx`, `randomx/test`, `rx/test`, matched case-insensitively (`Algorithm.cpp` @v6.27.0 L79, L253-257, per the lead's brief). An absent `algo` (or `null`) is treated as rx/0, as xmrig does. A non-string `algo` is refused; xmrig treats it as absent, and refusing is the fail-safe direction. `parse_job` declines any job the helper refuses (`src/pool_connection.rs:1661-1663`).
+- **Initial job at login.** If the job returned by `login()` names another algorithm, `login()` returns `Err` (`src/pool_connection.rs:686-695`). The session does not start.
+- **Mid-session job.** `handle_pool_message` logs at error level and **withdraws the current job** (`current_job = None`, `src/pool_connection.rs:1230-1258`), so workers idle instead of grinding a template the pool has moved away from. The earlier design kept the previous job. Round-1 finding F1 (below) argued against that: the realistic trigger is a pool switching to rx/2 at the RandomX v2 fork, where the old rx/0 job is abandoned and every share against it would be rejected. xmrig closes the connection in the same case (`Client.cpp` L806-818, per the lead's brief). Clearing is what `reconnect` already does, so workers already wait on `get_work() == None`.
+- The malformed-job warning path now skips jobs the algorithm check already refused, so one bad `algo` produces one diagnostic (`src/pool_connection.rs:1258`, the `job_algo_unsupported(..).is_none() &&` term; see Not established).
+- Docs: `CLAUDE.md:661`, `AGENTS.md:159`, `.claude/agents/pr-reviewer.md:115` and `RANDOMX_V2_SEMANTICS.md:607` now show `algo` as an array (round-1 F5). Each of these is a one-line change.
+
+**Files changed**
+
+From `git diff --stat origin/main...HEAD` on the branch as reviewed, with `REVIEW_NET11.md` excluded (it is the reviewer's ledger, removed before merge). Five files, 252 insertions, 5 deletions:
+
+- `src/pool_connection.rs` (248 insertions, 1 deletion)
+- `.claude/agents/pr-reviewer.md` (1/1)
+- `AGENTS.md` (1/1)
+- `CLAUDE.md` (1/1, the line at 661)
+- `RANDOMX_V2_SEMANTICS.md` (1/1)
+
+Added by this entry: `AUDIT.md` (this entry), `tasks/NET-11.md` (new), `tasks/README.md` (one line), and `CLAUDE.md` (the Current task paragraph, a second change to the same file).
+
+Commits on the branch: `3519c2c` (#77, login as an array, implementer), `1ca948c` (#67, job algorithm check, implementer), `7691f50` (round-1 fixes F1, F2, F3, F5, lead), `768c4ce` (R2-5, `AGENTS.md` login example sends `pass "x"`, lead). Ledgers: round 1, `44ac966`; round 2, `05e4b77`. Both ledgers have the header `# Review: NET-11`; `git show 44ac966:REVIEW_NET11.md` is the round-1 text, and the round-2 text is at the sha in the Review paragraph below.
+
+**Verification Performed**
+
+Recorded by who ran each result. Nothing below was re-run by the author of this entry.
+
+- **Live probe (lead, 2026-12-09), raw Python login, not MinerTim's binary.** supportxmr :443 and :3333 reject `"algo": "rx/0"` and return a job for `["rx/0"]`. hashvault:443, monerohash:9999, moneroocean:10128 and :20128, and xmrpool.eu:3333 accept both forms.
+- **Round-1 reviewer (Sonnet), observed:** confirmed #77 live and checked the job `algo` values of P2Pool, MoneroOcean, Snipa nodejs-pool, monero-pool and xmrig-proxy. None refused a job.
+- **Implementer (`rust-implementer`, Sonnet, fully specified plan).** New tests: `login_sends_algo_as_an_array` (`src/pool_connection.rs:4171`), `job_algo_is_checked_and_aliases_accepted` (`:1782`), `a_login_offering_a_non_rx0_job_fails` (`:4229`), `a_mid_session_job_for_another_algo_withdraws_the_current_job` (`:2917`, drives the real `handle_pool_message`). Hand break-tests, each reported as failing the test named:
+  - (a) login `algo` as a string: the array test fails.
+  - (b) `job_algo_unsupported` returning `None` always: both #67 tests fail. The withdraw test was written after this run, so it is not part of (b).
+  - (c) `parse_job` guard removed: the alias test fails.
+  - (d) login check removed: the login test fails.
+- **Lead, round 1 fixes:** removing the `current_job` clear in the handler makes the withdraw test fail.
+- **Round-2 reviewer (Opus), independent:** removing the clear fails the withdraw test; removing the `parse_job` guard fails the withdraw test as well (the lead's brief says this closes round-1 F4; the brief does not give F4's text); removing `rx/test` from the alias list fails the alias test.
+- **Mutation run, recorded for this entry:** `./scripts/mutants.sh 'job_algo_unsupported|parse_job' 'tls_tests::'`: 6 caught, 1 unviable. The unviable mutant is not named here.
+- **An invalid first mutation run, recorded so it is not mistaken for coverage.** The implementer's first `mutants.sh` run used a test filter that matched nothing. Every mutant showed MISSED with `0s test`. That result is void. It is the same failure mode as the libtest filter gotcha in `_shared-context.md`, and the valid run above replaces it.
+- **Full suite, round 2, after the rebase onto `origin/main`:** lib 216 passed, 3 ignored; bin 22 passed; clippy clean. The lead ran the `pool_connection` tests after the rebase: 74 passed.
+
+**Review (Sonnet, pr-reviewer, round 1): approve after changes; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET11.md`, final round-1 commit `44ac966`. Predictions were sealed before the review: the handler log is untested; `session_id` is stored before the check; a mid-session refusal keeps the previous job; a refused-login loop never escalates; the branch is mergeable. The brief records all five as materialised, listed as F4 (the brief maps prediction 1, handler log untested, to F4), F6 (info, harmless), F1 (the withdraw decision), F6 (info) and the verdict. The brief does not map the other predictions to findings. Unpredicted findings:
+
+- **F5** (rated *medium* in the brief; the ledger's severity scale is blocker, major, minor, nit, so this rating should be checked against the ledger): four docs still showed the string form that supportxmr rejects. Fixed in `7691f50`.
+- **F2**: the comment claimed xmrig's alias set but omitted the two test aliases. Fixed in `7691f50`.
+- **F3**: an orphaned comment, from the splice that put the check under an existing doc comment. Fixed in `7691f50`.
+- **F8**: an absent `algo` means rx/0, which becomes a wrong-hash path once the v2 fork is live. Not fixed here; filed as **#80**.
+
+**Review (Opus, pr-reviewer with model override, round 2): mergeable; 0 blocker, 0 major; 0 false positives.** Raised to Opus because F1 makes the withdraw clear a write to state that N worker threads read. Ledger `REVIEW_NET11.md`, final round-2 commit `05e4b77`. Predictions were sealed before the review: an in-flight share after the clear is still valid and gets sent; the NET-02 silent-pool detector might misread "no job"; the login and mid-session paths behave inconsistently; the branch is mergeable. Of these, the in-flight share materialised (confirmed benign: the generation is not bumped, the same race as any job replacement). The inconsistency materialised (noted; both paths stop mining loudly). The verdict materialised. The NET-02 prediction did not: NET-02 keys on bytes received (`last_recv`), not on `current_job`. The reviewer also established that the receiver thread is the single writer (login runs before `start_receiver`, `src/miner.rs:193-195`), and that `Arc` identity stops `is_new_job` confusing the withdrawn job with a new one. Unpredicted:
+
+- **R2-4** (minor, left): the `job_algo_unsupported(..).is_none() &&` term in the malformed-job warning branch is untested.
+- **R2-5** (fixed in `768c4ce`): `AGENTS.md`'s login example sent `"pass":"android"`; it now sends `"x"`.
+- **R2-6** (left, for #80): `PLAN_RANDOMX_V2.md` lines 109 and 232 describe the pre-change behaviour.
+- **R2-7** and **R2-8**: nits, not itemised here.
+
+Missed: nothing known yet at the time of writing.
+
+**Not Established**
+
+- **supportxmr end to end: connection and login established, share acceptance not.** The lead ran this branch's release binary against `pool.supportxmr.com:443` with SEC-04's three pins, six consecutive connects on 2026-12-09 (1 thread, each killed after about 7 s). All six logged `Connected to pool (TLS)`, `Login successful` and an `Initial job`, across what the round-robin handed out. That demonstrates #64 and #77 together on the real pool. What it does not show is a full dataset build, a share found, submitted and **accepted**: that takes the ~46 s dataset build plus time to find a share at difficulty 75,000, and needs a longer run. Not established.
+- **Live mid-session algorithm switch.** No pool was available to probe for a job that changes algorithm after login. The withdraw path is exercised by a test, not by a live pool.
+- **CI** has not run on this branch. CI runs only on pull requests, and none is open yet.
+- **xmrig line numbers.** The brief cites `Client.cpp` L806-818. The code comment at `src/pool_connection.rs:1238` cites L808-815. The two disagree; the brief's figure is recorded here as the lead's, and the discrepancy is not resolved.
+- **R2-4 is untested**, and the malformed-job warning term it covers is unexercised.
+- **Absent `algo` as rx/0** after the v2 fork is a wrong-hash path (F8, #80), not fixed here.

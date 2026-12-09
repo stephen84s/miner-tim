@@ -27,12 +27,15 @@ RIG_ID ?=
 # PASS and RIG_ID are generic names: ignore ones inherited from the shell, or an
 # unrelated exported PASS would be sent to the pool as the login password.
 # Set them in mining.conf or on the make command line.
-ifeq ($(origin PASS),environment)
-PASS :=
+# "environment%" also matches "environment override" (make -e). unexport stops
+# make expanding these values while building a recipe's environment.
+ifneq ($(filter environment%,$(origin PASS)),)
+override PASS :=
 endif
-ifeq ($(origin RIG_ID),environment)
-RIG_ID :=
+ifneq ($(filter environment%,$(origin RIG_ID)),)
+override RIG_ID :=
 endif
+unexport PASS RIG_ID
 shell-quote = '$(subst ','\'',$(value $(1)))'
 
 VERSION   := $(shell grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
@@ -64,7 +67,7 @@ run: build
 ifndef WALLET
 	$(error WALLET is required. Usage: make run POOL=host:port WALLET=your_address THREADS=N)
 endif
-	$(if $(value PASS),@,)./target/release/minertim $(POOL) $(WALLET) $(THREADS) $(if $(DONATE_LEVEL),--donate-level $(DONATE_LEVEL),) $(if $(NATIVE_LOOP),--native-loop $(NATIVE_LOOP),) $(if $(VERIFY_SHARES),--verify-shares $(VERIFY_SHARES),) $(if $(TLS_FINGERPRINT),--tls-fingerprint $(TLS_FINGERPRINT),) $(if $(value PASS),--pass $(call shell-quote,PASS),) $(if $(value RIG_ID),--rig-id $(call shell-quote,RIG_ID),)
+	$(if $(value PASS),@MINERTIM_PASS=$(call shell-quote,PASS) ,)./target/release/minertim $(POOL) $(WALLET) $(THREADS) $(if $(DONATE_LEVEL),--donate-level $(DONATE_LEVEL),) $(if $(NATIVE_LOOP),--native-loop $(NATIVE_LOOP),) $(if $(VERIFY_SHARES),--verify-shares $(VERIFY_SHARES),) $(if $(TLS_FINGERPRINT),--tls-fingerprint $(TLS_FINGERPRINT),) $(if $(value RIG_ID),--rig-id $(call shell-quote,RIG_ID),)
 
 bench:
 	cargo bench

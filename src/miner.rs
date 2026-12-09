@@ -730,8 +730,8 @@ fn worker_loop(
 
         // Overlap final hashing of the current nonce with scratchpad fill for the next one.
         let next_nonce = nonce + thread_count as u64;
-        write_nonce_le(&mut job_blob_current, nonce as u32);
-        write_nonce_le(&mut job_blob_next, next_nonce as u32);
+        write_nonce_le(&mut job_blob_current, nonce as u32, job.nicehash);
+        write_nonce_le(&mut job_blob_next, next_nonce as u32, job.nicehash);
 
         let hash = if pipeline_ready {
             rx_vm.calculate_hash_pipelined(&job_blob_next)
@@ -965,13 +965,22 @@ fn meets_target(hash: &[u8; 32], target: &[u8]) -> bool {
     false
 }
 
+/// Write `nonce` into the blob's 4-byte nonce field, little-endian.
+///
+/// In nicehash mode (#66) the pool owns `blob[42]`: it is left as the job
+/// supplied it and only the low 24 bits of `nonce` are written (xmrig's
+/// `nonceMask` 0xFFFFFF). Because 2^24 divides 2^32 the caller's plain
+/// `nonce += thread_count` counter wraps correctly inside that space once
+/// masked; no caller-side change is needed.
 #[inline(always)]
-fn write_nonce_le(blob: &mut [u8], nonce: u32) {
+fn write_nonce_le(blob: &mut [u8], nonce: u32, nicehash: bool) {
     let nonce_bytes = nonce.to_le_bytes();
     blob[39] = nonce_bytes[0];
     blob[40] = nonce_bytes[1];
     blob[41] = nonce_bytes[2];
-    blob[42] = nonce_bytes[3];
+    if !nicehash {
+        blob[42] = nonce_bytes[3];
+    }
 }
 
 /// Number of performance ("P") cores, if the platform can report it.
@@ -1178,6 +1187,7 @@ mod job_change_tests {
             job_id: id.to_string(),
             seed_hash: vec![0u8; 32],
             generation,
+            nicehash: false,
         })
     }
 
@@ -1228,5 +1238,59 @@ mod job_change_tests {
     fn no_cached_job_means_a_new_job() {
         let a = job("1", 1);
         assert!(is_new_job(None, &a));
+    }
+}
+
+#[cfg(test)]
+mod nicehash_nonce_tests {
+    use super::*;
+
+    fn blob_with_pool_byte(b42: u8) -> Vec<u8> {
+        let mut blob = vec![0xAAu8; 76];
+        blob[39..42].fill(0);
+        blob[42] = b42;
+        blob
+    }
+
+    /// Nicehash: byte 42 is the pool's, across many iterations of the worker's
+    /// own counter pattern (start at thread_id, step thread_count) including
+    /// across the 24-bit wrap, and the low 24 bits follow the counter modulo
+    /// 2^24 (so the wrap is correct, not merely byte-preserving).
+    #[test]
+    fn nicehash_preserves_byte_42_across_the_24_bit_wrap() {
+        let thread_count: u64 = 7;
+        let mut nonce: u64 = 3;
+        // Start just under the wrap so the loop crosses it several times.
+        nonce += (1u64 << 24) - 50 * thread_count;
+        let mut blob = blob_with_pool_byte(0x5C);
+        let mut wrapped = false;
+        let mut prev_low = u32::MAX;
+        for _ in 0..200_000 {
+            write_nonce_le(&mut blob, nonce as u32, true);
+            assert_eq!(blob[42], 0x5C, "nicehash must never touch byte 42");
+            let low = u32::from_le_bytes([blob[39], blob[40], blob[41], 0]);
+            assert_eq!(u64::from(low), nonce & 0xFF_FFFF, "low 24 bits track the counter");
+            if prev_low != u32::MAX && low < prev_low {
+                wrapped = true;
+            }
+            prev_low = low;
+            nonce += thread_count;
+        }
+        assert!(wrapped, "the loop must actually cross the 24-bit wrap");
+    }
+
+    /// Non-nicehash is unchanged: all four bytes are the u32 little-endian.
+    #[test]
+    fn non_nicehash_writes_all_four_bytes() {
+        let mut blob = blob_with_pool_byte(0x5C);
+        for nonce in [0u32, 1, 0x00FF_FFFF, 0x0100_0000, 0xDEAD_BEEF, u32::MAX] {
+            write_nonce_le(&mut blob, nonce, false);
+            assert_eq!(&blob[39..43], &nonce.to_le_bytes(), "nonce {nonce:#x}");
+            assert_eq!(blob[38], 0xAA);
+            assert_eq!(blob[43], 0xAA);
+        }
+        // Byte 42 genuinely varies (not stuck): 0x01000000 sets it.
+        write_nonce_le(&mut blob, 0x0100_0000, false);
+        assert_eq!(blob[42], 0x01);
     }
 }

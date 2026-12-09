@@ -4663,6 +4663,11 @@ mod tls_tests {
     /// "nothing arrived" check can pass or fail on scheduling alone (GitHub
     /// #76: a `login` line from an earlier connection is forwarded *after*
     /// the reply is written, so it can legitimately trail a later share).
+    /// Requires the pool to have accepted all `max_conns` connections it was
+    /// built for: the channel disconnects only once the listener thread has
+    /// dropped its own sender, which happens after `max_conns` accepts. A test
+    /// that connects fewer times waits the full 10s and panics with a
+    /// misleading "did not see the connection close".
     /// Panics if the pool does not finish within 10s.
     fn non_login_lines_after_close(
         rx: &std::sync::mpsc::Receiver<(usize, Value)>,

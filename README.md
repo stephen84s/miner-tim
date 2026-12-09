@@ -69,8 +69,9 @@ or to someone sitting in the middle of the connection.
 
 Whether a port uses TLS is guessed from its number unless you say so with a
 scheme: `stratum+tcp://host:port` for plaintext, `stratum+ssl://host:port` for
-TLS. Port 3333 is guessed as TLS, but `pool.supportxmr.com:3333` and P2Pool serve
-plaintext there, so write `stratum+tcp://pool.supportxmr.com:3333` or
+TLS. Port 3333 is guessed as TLS, but `pool.supportxmr.com:3333` (checked
+2026-12-09) serves plaintext there, and P2Pool's stratum port accepts plaintext
+on 3333 too (its docs: TLS is autodetected on that port since v4.1), so write `stratum+tcp://pool.supportxmr.com:3333` or
 `stratum+tcp://127.0.0.1:3333`. `gulf.moneroocean.stream:20128` is TLS on a port
 the guess does not know, so write `stratum+ssl://gulf.moneroocean.stream:20128`
 (with a pin — its certificate is self-signed, `CN=mining.proxy`; see below).

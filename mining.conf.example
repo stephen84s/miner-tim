@@ -4,7 +4,7 @@
 
 # POOL: host:port. TLS is guessed from the port; to choose, write
 # stratum+tcp://host:port (plaintext) or stratum+ssl://host:port (TLS).
-# Local P2Pool is plaintext: POOL=stratum+tcp://127.0.0.1:3333
+# Local P2Pool accepts plaintext on 3333: POOL=stratum+tcp://127.0.0.1:3333
 #
 # NOTE: as surveyed 2026-12-09 this pool presents self-signed certificates —
 # three different ones, from three servers behind one name — so it needs

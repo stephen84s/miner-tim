@@ -2867,6 +2867,67 @@ mod tls_tests {
         );
     }
 
+    /// NET-12 F3: `reconnect()` and `relogin_as()` (every donation rotation)
+    /// re-resolve the address stored in `self.address`. If that stored string
+    /// lost its scheme, the mode would silently revert to the port guess after
+    /// the first reconnect — for `stratum+ssl://` on an unlisted port, the
+    /// login (wallet included) would then go out in plaintext. This stores,
+    /// re-connects with exactly what was stored, and checks the mode held.
+    #[test]
+    fn the_stored_address_keeps_its_scheme_so_a_reconnect_keeps_the_mode() {
+        // Its own listener, accepting repeatedly: the shared helper accepts
+        // once, then drops the listener, so a second connect would be refused.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        assert!(!TLS_PORTS.contains(&port), "fixture: ephemeral port {port} must be unlisted");
+        thread::spawn(move || {
+            for sock in listener.incoming().flatten() {
+                std::mem::forget(sock);
+            }
+        });
+        let conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+        conn.connect(&format!("stratum+ssl://127.0.0.1:{port}"))
+            .expect("first connect");
+        let stored = conn.address.lock().unwrap().clone();
+        assert!(
+            stored.starts_with("stratum+ssl://"),
+            "self.address must keep the scheme the operator wrote, got {stored:?}"
+        );
+        // What reconnect()/relogin_as() do: connect again with the stored string.
+        conn.connect(&stored).expect("reconnect with the stored address");
+        assert!(
+            matches!(&*conn.stream.lock(), Some(PoolStream::Tls(_))),
+            "a reconnect must keep TLS for a stratum+ssl:// pool on an unlisted port"
+        );
+    }
+
+    /// NET-12 F4: forcing plaintext on a port the heuristic calls TLS — the
+    /// supportxmr:3333 / P2Pool case — through a real `connect`, not only the
+    /// pure `resolve_endpoint` table. Binds the first port of `TLS_PORTS` that
+    /// is free (a local P2Pool may hold 3333), and fails rather than skips if
+    /// none can be bound, since a skip would hide the regression.
+    #[test]
+    fn an_explicit_tcp_scheme_on_a_tls_listed_port_is_plaintext() {
+        use std::net::TcpListener;
+        let (listener, port) = TLS_PORTS
+            .iter()
+            .find_map(|&p| TcpListener::bind(("127.0.0.1", p)).ok().map(|l| (l, p)))
+            .expect("none of TLS_PORTS could be bound on 127.0.0.1; free one to run this test");
+        thread::spawn(move || {
+            if let Ok((sock, _)) = listener.accept() {
+                std::mem::forget(sock);
+            }
+        });
+        assert!(is_tls_port(&format!("127.0.0.1:{port}")), "fixture: {port} must be a TLS-guessed port");
+        let conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+        conn.connect(&format!("stratum+tcp://127.0.0.1:{port}"))
+            .expect("connect to the local listener");
+        assert!(
+            matches!(&*conn.stream.lock(), Some(PoolStream::Plain(_))),
+            "stratum+tcp:// must beat the port guess on port {port}"
+        );
+    }
+
     #[test]
     fn a_bare_address_still_uses_the_port_heuristic() {
         let conn = connect_to_local_listener("");

@@ -4,7 +4,7 @@ use std::thread;
 use std::time::Duration;
 
 use minertim::donate;
-use minertim::pool_connection::{parse_cert_fingerprints, CertPins};
+use minertim::pool_connection::{parse_cert_fingerprints, CertPins, WorkerIdentity};
 use minertim::miner::Miner;
 
 fn main() {
@@ -19,6 +19,7 @@ fn main() {
         eprintln!();
         eprintln!("Usage: {} <pool:port|stratum+tcp://pool:port|stratum+ssl://pool:port> <wallet> [threads] [--donate-level N] [--native-loop on|off]", args[0]);
         eprintln!("       {:width$}  [--verify-shares on|off] [--tls-fingerprint <sha256-hex>[,<sha256-hex>...]]", "", width = args[0].len());
+        eprintln!("       {:width$}  [--pass <s>] [--rig-id <s>]", "", width = args[0].len());
         eprintln!();
         eprintln!("Examples:");
         eprintln!("  {} monerohash.com:9999 4...address 4", args[0]);
@@ -40,6 +41,11 @@ fn main() {
         eprintln!("  --donate-level N  Percent of mining time donated (default: {}, min: {}).",
             donate::DEFAULT_DONATE_LEVEL, donate::MIN_DONATE_LEVEL);
         eprintln!("                    Split 50/50 between the MinerTim author and XMRig.");
+        eprintln!("  --pass <s>        Login password (default: x). Many pools read it as the");
+        eprintln!("                    worker name. Also MINERTIM_PASS.");
+        eprintln!("  --rig-id <s>      Rig identifier sent at login (default: not sent).");
+        eprintln!("                    Also MINERTIM_RIG_ID. Neither is sent during donation time.");
+        eprintln!("                    An empty value is ignored with a warning.");
         eprintln!("  --tls-fingerprint <sha256-hex>[,<sha256-hex>...]");
         eprintln!("                    Pin the pool's TLS certificate by its SHA-256 fingerprint,");
         eprintln!("                    64 hex characters (colons optional). Also settable via");
@@ -99,6 +105,7 @@ fn main() {
     };
     let native_loop = parse_native_loop(&args);
     let verify_shares = parse_verify_shares(&args);
+    let identity = parse_worker_identity(&args);
 
     let mining_active = Arc::new(AtomicBool::new(false));
 
@@ -124,6 +131,7 @@ fn main() {
     let mut miner = Miner::new(mining_active.clone());
     miner.set_native_loop(native_loop);
     miner.set_verify_shares(verify_shares);
+    miner.set_worker_identity(identity);
     // `native_requested_here` is still only one of the guard's four terms — the
     // other three are not knowable in `main`. That is fine for a warning whose
     // point is that the operator switched off their own safety net: it errs
@@ -313,6 +321,68 @@ fn parse_donate_level(args: &[String]) -> u8 {
         i += 1;
     }
     donate::clamp_level(level)
+}
+
+/// Parse `--pass` and `--rig-id`, falling back to `MINERTIM_PASS` and
+/// `MINERTIM_RIG_ID`.
+fn parse_worker_identity(args: &[String]) -> WorkerIdentity {
+    parse_worker_identity_with(args, |name| std::env::var(name).ok())
+}
+
+/// The testable half, with the environment injected.
+fn parse_worker_identity_with(
+    args: &[String],
+    env: impl Fn(&str) -> Option<String>,
+) -> WorkerIdentity {
+    let value = |flag: &str, var: &str| parse_text_with(args, flag, var, env(var));
+    WorkerIdentity {
+        pass: value("--pass", "MINERTIM_PASS"),
+        rig_id: value("--rig-id", "MINERTIM_RIG_ID"),
+    }
+}
+
+/// Resolve a free-text `--flag value` or `--flag=value`. The last non-empty
+/// occurrence beats the environment. An empty or missing value warns and keeps
+/// the earlier setting.
+///
+/// The warnings never include a value: `--pass` is a password.
+fn parse_text_with(
+    args: &[String],
+    flag: &str,
+    env_label: &str,
+    env_value: Option<String>,
+) -> Option<String> {
+    let usable = |label: &str, v: &str| -> Option<String> {
+        if v.trim().is_empty() {
+            eprintln!(
+                "warning: {label} given an empty value - ignoring it; the previous \
+                 setting or the default applies."
+            );
+            return None;
+        }
+        Some(v.to_string())
+    };
+
+    let mut value = env_value.and_then(|v| usable(env_label, &v));
+    let eq_prefix = format!("{flag}=");
+
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(v) = args[i].strip_prefix(&eq_prefix) {
+            value = usable(flag, v).or(value);
+        } else if args[i] == flag {
+            match args.get(i + 1) {
+                Some(v) => value = usable(flag, v).or(value),
+                None => eprintln!(
+                    "warning: {flag} given with no value - ignoring it; the previous \
+                     setting or the default applies."
+                ),
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    value
 }
 
 /// Parse `--tls-fingerprint <hex>[,<hex>...]`, falling back to `MINERTIM_TLS_FINGERPRINT`.
@@ -762,6 +832,53 @@ mod tests {
         let mut v = vec!["minertim".to_string(), "pool:1".into(), "wallet".into()];
         v.extend(extra.iter().map(|s| s.to_string()));
         v
+    }
+
+    fn identity(extra: &[&str], env: &[(&str, &str)]) -> (Option<String>, Option<String>) {
+        let id = super::parse_worker_identity_with(&args(extra), |name| {
+            env.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+        });
+        (id.pass, id.rig_id)
+    }
+
+    fn some(a: &str, b: &str) -> (Option<String>, Option<String>) {
+        (Some(a.into()), Some(b.into()))
+    }
+
+    #[test]
+    fn pass_and_rig_id_default_to_unset() {
+        assert_eq!(identity(&[], &[]), (None, None));
+    }
+
+    #[test]
+    fn pass_and_rig_id_accept_both_flag_forms_and_the_environment() {
+        let env = [("MINERTIM_PASS", "ep"), ("MINERTIM_RIG_ID", "er")];
+        assert_eq!(identity(&["--pass", "p", "--rig-id", "r"], &[]), some("p", "r"));
+        assert_eq!(identity(&["--pass=a=b", "--rig-id=r 1"], &[]), some("a=b", "r 1"));
+        assert_eq!(identity(&[], &env), some("ep", "er"));
+        assert_eq!(identity(&["--pass", "p", "--rig-id=r"], &env), some("p", "r"));
+        assert_eq!(
+            identity(&["--pass=1", "--rig-id", "1", "--pass", "2", "--rig-id=2"], &[]),
+            some("2", "2")
+        );
+    }
+
+    #[test]
+    fn an_empty_or_missing_pass_or_rig_id_keeps_the_earlier_setting() {
+        let env = [("MINERTIM_PASS", "ep"), ("MINERTIM_RIG_ID", "er")];
+        for extra in [
+            &["--pass", "", "--rig-id", "  "][..],
+            &["--pass=", "--rig-id="],
+            &["--pass"],
+            &["--rig-id"],
+        ] {
+            assert_eq!(identity(extra, &env), some("ep", "er"), "{extra:?}");
+            assert_eq!(identity(extra, &[]), (None, None), "{extra:?}");
+        }
+        assert_eq!(
+            identity(&["--pass", "p", "--pass="], &[("MINERTIM_RIG_ID", "")]),
+            (Some("p".into()), None)
+        );
     }
 
     #[test]

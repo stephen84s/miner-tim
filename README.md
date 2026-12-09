@@ -36,7 +36,14 @@ DONATE_LEVEL=5
 NATIVE_LOOP=             # blank = on
 VERIFY_SHARES=           # blank = on
 TLS_FINGERPRINT=         # blank = verify the pool's certificate normally
+PASS=                    # blank = "x"; many pools read it as the worker name
+RIG_ID=                  # blank = not sent
 ```
+
+`PASS` and `RIG_ID` (or `--pass` / `--rig-id`) let you tell several machines
+apart on a pool's dashboard; which of the two a pool reads is up to the pool.
+Neither is sent while mining donation time. In `mining.conf`, write the value
+with nothing after it on the line, and see `mining.conf.example` for `#`.
 
 A note on that first line: `pool.supportxmr.com` presents self-signed
 certificates (three different ones, as of December 2026), so it needs

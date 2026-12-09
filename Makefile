@@ -19,6 +19,12 @@ VERIFY_SHARES ?=
 # several Monero pools ship a self-signed cert named CN=mining.pool. See the
 # TLS_FINGERPRINT notes at the end of mining.conf.example for how to read one.
 TLS_FINGERPRINT ?=
+# PASS and RIG_ID unset by default: the binary logs in with pass "x" and no
+# rig-id. Both are free text, so `run` single-quotes them for the shell and reads
+# them with $(value), which keeps a literal "$" from being expanded by make.
+PASS ?=
+RIG_ID ?=
+shell-quote = '$(subst ','\'',$(value $(1)))'
 
 VERSION   := $(shell grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
 DIST_NAME := minertim-$(VERSION)-macos-arm64
@@ -49,7 +55,7 @@ run: build
 ifndef WALLET
 	$(error WALLET is required. Usage: make run POOL=host:port WALLET=your_address THREADS=N)
 endif
-	./target/release/minertim $(POOL) $(WALLET) $(THREADS) $(if $(DONATE_LEVEL),--donate-level $(DONATE_LEVEL),) $(if $(NATIVE_LOOP),--native-loop $(NATIVE_LOOP),) $(if $(VERIFY_SHARES),--verify-shares $(VERIFY_SHARES),) $(if $(TLS_FINGERPRINT),--tls-fingerprint $(TLS_FINGERPRINT),)
+	$(if $(value PASS),@,)./target/release/minertim $(POOL) $(WALLET) $(THREADS) $(if $(DONATE_LEVEL),--donate-level $(DONATE_LEVEL),) $(if $(NATIVE_LOOP),--native-loop $(NATIVE_LOOP),) $(if $(VERIFY_SHARES),--verify-shares $(VERIFY_SHARES),) $(if $(TLS_FINGERPRINT),--tls-fingerprint $(TLS_FINGERPRINT),) $(if $(value PASS),--pass $(call shell-quote,PASS),) $(if $(value RIG_ID),--rig-id $(call shell-quote,RIG_ID),)
 
 bench:
 	cargo bench

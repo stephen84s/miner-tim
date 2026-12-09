@@ -407,6 +407,38 @@ fn resolve_endpoint(address: &str) -> Result<(String, bool), String> {
     Ok((rest.to_string(), tls))
 }
 
+/// What a login says about the operator beyond the wallet (#73). Sent only
+/// when logging in as the user's own wallet; see `PoolConnection::login`.
+///
+/// Deliberately not `Debug`: `pass` is a password and must never be logged.
+#[derive(Clone, Default)]
+pub struct WorkerIdentity {
+    /// Login `pass`. `None` sends `"x"`.
+    pub pass: Option<String>,
+    /// Login `rigid`. `None` omits the field.
+    pub rig_id: Option<String>,
+}
+
+/// The `login` request's params. `identity` is `None` for a login that must
+/// say nothing about the user, which is every donation login.
+fn login_params(wallet: &str, identity: Option<&WorkerIdentity>) -> Value {
+    // `algo` is an array, not a string (#77). supportxmr's go-crypto-pool
+    // backend (2026-12) unmarshals `algo` as `[]string` and rejects a
+    // string, failing every login. Every other pool probed accepts the
+    // array, which is also xmrig's form and xmrig-proxy's STRATUM_EXT spec.
+    let mut params = serde_json::json!({
+        "login": wallet,
+        "pass": identity.and_then(|i| i.pass.as_deref()).unwrap_or("x"),
+        "agent": concat!("MinerTim/", env!("CARGO_PKG_VERSION")),
+        "algo": ["rx/0"]
+    });
+    // xmrig's field name (Client.cpp `login()`), omitted when unset.
+    if let Some(rig_id) = identity.and_then(|i| i.rig_id.as_deref()) {
+        params["rigid"] = Value::from(rig_id);
+    }
+    params
+}
+
 pub struct PoolConnection {
     /// Single shared session: the receiver thread, share submits, and
     /// keepalives all go through this one stream, guarded by the mutex.
@@ -488,6 +520,9 @@ pub struct PoolConnection {
     /// The user's own wallet, captured on the first login. Donation slices
     /// rotate away from and back to this.
     user_wallet: Mutex<String>,
+    /// The user's `pass` and rig-id. Never changed by donation rotation:
+    /// `login()` decides per login whether to send them.
+    identity: WorkerIdentity,
     donation: DonationSchedule,
     tls_config: Arc<ClientConfig>,
     /// Set when the operator pinned a certificate. Kept so `connect` can detect
@@ -609,6 +644,7 @@ impl PoolConnection {
             address: Mutex::new(String::new()),
             wallet: Mutex::new(String::new()),
             user_wallet: Mutex::new(String::new()),
+            identity: WorkerIdentity::default(),
             donation: DonationSchedule::new(donate_level),
             tls_config: Arc::new(tls_config),
             pinned,
@@ -623,6 +659,12 @@ impl PoolConnection {
             rotation_settle_ms: AtomicU64::new(ROTATION_SETTLE_LIMIT.as_millis() as u64),
             rotation_wait_since: Mutex::new(None),
         }
+    }
+
+    /// Set the `pass` and rig-id sent with the user's own logins. Takes
+    /// `&mut self`, so it happens before the connection is shared.
+    pub fn set_worker_identity(&mut self, identity: WorkerIdentity) {
+        self.identity = identity;
     }
 
     pub fn connect(&self, address: &str) -> Result<(), String> {
@@ -724,16 +766,16 @@ impl PoolConnection {
             *uw = wallet.to_string();
         }
 
-        // `algo` is an array, not a string (#77). supportxmr's go-crypto-pool
-        // backend (2026-12) unmarshals `algo` as `[]string` and rejects a
-        // string, failing every login. Every other pool probed accepts the
-        // array, which is also xmrig's form and xmrig-proxy's STRATUM_EXT spec.
-        let params = serde_json::json!({
-            "login": wallet,
-            "pass": "x",
-            "agent": concat!("MinerTim/", env!("CARGO_PKG_VERSION")),
-            "algo": ["rx/0"]
-        });
+        // The user's `pass` and rig-id go only with the user's own wallet.
+        // Every login passes through here -- first, donation relogin and
+        // reconnect -- so a reconnect in the middle of a donation slice, which
+        // logs in with the donation address, cannot leak them (#73). Anything
+        // that is not provably the user's wallet gets the anonymous values.
+        let own_wallet = self
+            .user_wallet
+            .lock()
+            .is_ok_and(|user| !user.is_empty() && *user == wallet);
+        let params = login_params(wallet, own_wallet.then_some(&self.identity));
 
         // A new login is a new session: the previous one's extensions say
         // nothing about this one's (#66).
@@ -1647,6 +1689,20 @@ fn rotation_may_proceed(in_flight: u32, pending: usize, waited: Duration, limit:
     (in_flight == 0 && pending == 0) || waited >= limit
 }
 
+/// The form of an outgoing request that may be logged: `msg` itself, except
+/// that a login's `pass` is replaced. It may be a real password (#73).
+fn loggable_request(request: &JsonRpcRequest, msg: &str) -> String {
+    if request.params.get("pass").is_none() {
+        return msg.trim().to_string();
+    }
+    let mut params = request.params.clone();
+    params["pass"] = Value::from("<redacted>");
+    format!(
+        "{{\"id\":{},\"method\":{:?},\"params\":{}}}",
+        request.id, request.method, params
+    )
+}
+
 fn write_request(
     stream: &mut PoolStream,
     id: u64,
@@ -1664,7 +1720,7 @@ fn write_request(
         serde_json::to_string(&request).map_err(|e| format!("Serialize failed: {}", e))?;
     msg.push('\n');
 
-    log::debug!("Pool send: {}", msg.trim());
+    log::debug!("Pool send: {}", loggable_request(&request, &msg));
 
     stream
         .write_all(msg.as_bytes())
@@ -4787,6 +4843,131 @@ mod tls_tests {
         );
 
         let _ = server.join();
+    }
+
+    // --- GitHub #73: configurable login pass and rig-id ---
+
+    const USER_PASS: &str = "s3cret-pass";
+    const USER_RIG: &str = "attic-rig";
+
+    /// The params of the next `login` line the pool receives.
+    fn next_login(rx: &std::sync::mpsc::Receiver<(usize, Value)>) -> Value {
+        let (_, v) = rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("a login line should have reached the pool");
+        assert_eq!(v["method"], "login");
+        v["params"].clone()
+    }
+
+    fn assert_user_identity(params: &Value, when: &str) {
+        assert_eq!(params["login"], "4user", "{when}");
+        assert_eq!(params["pass"], USER_PASS, "{when}");
+        assert_eq!(params["rigid"], USER_RIG, "{when}");
+    }
+
+    fn assert_anonymous(params: &Value, wallet: &str, when: &str) {
+        assert_eq!(params["login"], wallet, "{when}");
+        assert_eq!(params["pass"], "x", "{when}: the user's pass must not be sent");
+        assert!(params.get("rigid").is_none(), "{when}: rigid must be absent: {params}");
+        let text = params.to_string();
+        assert!(!text.contains(USER_PASS) && !text.contains(USER_RIG), "{when}: {text}");
+    }
+
+    fn identified_conn(addr: &str) -> PoolConnection {
+        let mut conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+        conn.set_worker_identity(WorkerIdentity {
+            pass: Some(USER_PASS.into()),
+            rig_id: Some(USER_RIG.into()),
+        });
+        conn.connect(addr).expect("connect to the local listener");
+        conn
+    }
+
+    #[test]
+    fn an_unconfigured_login_sends_x_and_no_rigid() {
+        let (addr, rx) = generation_test_pool(1);
+        let conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+        conn.connect(&addr).expect("connect to the local listener");
+        conn.login("4user").expect("login");
+
+        assert_eq!(
+            next_login(&rx),
+            serde_json::json!({
+                "login": "4user",
+                "pass": "x",
+                "agent": concat!("MinerTim/", env!("CARGO_PKG_VERSION")),
+                "algo": ["rx/0"],
+            })
+        );
+    }
+
+    #[test]
+    fn pass_and_rig_id_are_each_optional() {
+        let only_pass = WorkerIdentity { pass: Some("p".into()), rig_id: None };
+        let params = login_params("4user", Some(&only_pass));
+        assert_eq!(params["pass"], "p");
+        assert!(params.get("rigid").is_none(), "{params}");
+
+        let only_rig = WorkerIdentity { pass: None, rig_id: Some("r".into()) };
+        let params = login_params("4user", Some(&only_rig));
+        assert_eq!(params["pass"], "x");
+        assert_eq!(params["rigid"], "r");
+    }
+
+    #[test]
+    fn donation_logins_carry_neither_and_the_user_values_come_back() {
+        let (addr, rx) = generation_test_pool(5);
+        let conn = identified_conn(&addr);
+        conn.login("4user").expect("first login");
+        assert_user_identity(&next_login(&rx), "first login");
+
+        for donation in [crate::donate::AUTHOR_ADDRESS, crate::donate::XMRIG_ADDRESS] {
+            conn.relogin_as(donation).expect("donation relogin");
+            assert_anonymous(&next_login(&rx), donation, "donation relogin");
+        }
+
+        conn.relogin_as("4user").expect("return to the user");
+        assert_user_identity(&next_login(&rx), "after the donation slice");
+
+        *conn.wallet.lock().unwrap() = "4user".to_string();
+        assert!(conn.reconnect());
+        assert_user_identity(&next_login(&rx), "reconnect");
+    }
+
+    /// `reconnect()` logs in with `self.wallet`, which during a donation slice
+    /// is the donation address.
+    #[test]
+    fn a_reconnect_during_a_donation_slice_carries_neither() {
+        let (addr, rx) = generation_test_pool(3);
+        let conn = identified_conn(&addr);
+        conn.login("4user").expect("first login");
+        next_login(&rx);
+
+        let donation = crate::donate::AUTHOR_ADDRESS;
+        conn.relogin_as(donation).expect("donation relogin");
+        next_login(&rx);
+        assert!(conn.reconnect());
+        assert_anonymous(&next_login(&rx), donation, "reconnect while donating");
+    }
+
+    #[test]
+    fn the_logged_login_request_does_not_contain_the_password() {
+        let identity = WorkerIdentity {
+            pass: Some(USER_PASS.into()),
+            rig_id: Some(USER_RIG.into()),
+        };
+        let request = JsonRpcRequest {
+            id: 7,
+            jsonrpc: "2.0",
+            method: "login".into(),
+            params: login_params("4user", Some(&identity)),
+        };
+        let msg = serde_json::to_string(&request).unwrap();
+        let logged = loggable_request(&request, &msg);
+        assert!(!logged.contains(USER_PASS), "{logged}");
+        let logged: Value = serde_json::from_str(&logged).expect("still JSON");
+        assert_eq!(logged["params"]["pass"], "<redacted>");
+        assert_eq!(logged["params"]["rigid"], USER_RIG);
     }
 
     // --- GitHub #41: a share from a replaced connection is refused unsent ---

@@ -430,10 +430,12 @@
 
 ## Current task
 
-**NET-13 — Keep the pool's nonce byte 42 in NiceHash mode (#66).**
-Completed. Behind xmrig-proxy's nicehash mode the nonce write now leaves
-`blob[42]` to the pool, so shares are no longer rejected for byte 42. Non-NiceHash
-mode is unchanged. Not established: no live NiceHash pool was probed, and CI has not run. See [`tasks/NET-13.md`](tasks/NET-13.md).
+**TEST-03 — The native loop is compared against the interpreter for ISUB_R imm32 = 0x80000000 (#78).**
+Completed. The native-loop differential tests now compare against the interpreter,
+not the body JIT, which shares the instruction emitters with the native loop, and
+the #326 case runs through the native loop. Test-only; the gate is 95 tests. Not
+established: `jit-linux-arm` has not run, the full gate has not been re-run since the
+review fix, and CI has not run. See [`tasks/TEST-03.md`](tasks/TEST-03.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

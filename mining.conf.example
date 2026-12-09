@@ -2,6 +2,10 @@
 # Copy to mining.conf and fill in your values:
 #   cp mining.conf.example mining.conf
 
+# POOL: host:port. TLS is guessed from the port; to choose, write
+# stratum+tcp://host:port (plaintext) or stratum+ssl://host:port (TLS).
+# Local P2Pool accepts plaintext on 3333: POOL=stratum+tcp://127.0.0.1:3333
+#
 # NOTE: as surveyed 2026-12-09 this pool presents self-signed certificates —
 # three different ones, from three servers behind one name — so it needs
 # TLS_FINGERPRINT set to all of them; see the bottom of this file. It also

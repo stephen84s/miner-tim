@@ -430,10 +430,10 @@
 
 ## Current task
 
-**TEST-02 — ISUB_R with imm32 = 0x80000000 (upstream RandomX#326) is pinned on
-both arms and in the gate (#71).** Completed. Test-only: no non-test line in
-`src/` changed, and the gate now asserts 94 tests. Verified locally on Darwin arm64; the
-PR's required checks cover Linux aarch64. See [`tasks/TEST-02.md`](tasks/TEST-02.md).
+**NET-12 — Choose TLS by scheme (`stratum+ssl://`, `stratum+tcp://`) instead of only by port (#65).**
+Completed. A bare `host:port` still
+guesses TLS from the port, but a scheme prefix now decides it, so
+`pool.supportxmr.com:3333` connects in plaintext. (Its login worked once #77, NET-11, landed.) See [`tasks/NET-12.md`](tasks/NET-12.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

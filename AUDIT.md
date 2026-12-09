@@ -8575,6 +8575,74 @@ Missed: nothing known yet at the time of writing.
 - **R2-4 is untested**, and the malformed-job warning term it covers is unexercised.
 - **Absent `algo` as rx/0** after the v2 fork is a wrong-hash path (F8, #80), not fixed here.
 
+### NET-12 (2026-12-09): Choose TLS by scheme (`stratum+ssl://`, `stratum+tcp://`) instead of only by port (#65)
+
+**Request / Goal**
+
+Issue #65. TLS was inferred from the port alone. `TLS_PORTS` (`src/pool_connection.rs:340`) is `[443, 993, 995, 3333, 9999, 14433]`, and any port outside it, or one that does not parse, was treated as TLS. Two pools broke that guess. `pool.supportxmr.com:3333` is plaintext (live on 2026-12-09: `nc` sent `keepalived` and got `{"result":"KEEPALIVED"}`), but 3333 is in the list, so MinerTim guessed TLS. `gulf.moneroocean.stream:20128` is TLS on a port that is not in the list, so a certificate pin on it was refused (the lead hit this live during CI-04's smoke test). Goal: let the operator state the mode in the address, with `stratum+ssl://host:port` forcing TLS and `stratum+tcp://host:port` forcing plaintext, keep bare `host:port` behaving exactly as before, and keep the chosen mode across reconnects.
+
+**Behaviour changes**
+
+- **`resolve_endpoint`** (`src/pool_connection.rs:358`, new block 350–387) parses the pool argument into `(endpoint, tls)`. `stratum+ssl://` forces TLS and `stratum+tcp://` forces plaintext, both matched case-insensitively (as xmrig's `Url.cpp` at v6.27.0, lines 35–36 and 84–95; that reading is the lead's). Any other `scheme://` is an error rather than a guess. A scheme-prefixed address must be `host:port` with a non-empty host and a u16 port. A bare `host:port` returns `is_tls_port(address)` unchanged (line 375), so existing configurations do not change.
+- **`connect`** (`src/pool_connection.rs:597`) resolves first (line 602). The resolved `tls` flag drives two things. The pin guard (line 618) refuses a pin on a plaintext connection before any socket is opened, and the same flag picks the stream type. The resolved `endpoint` is what `TcpStream::connect` dials (line 629). The SNI name is taken from that endpoint too (line 653), so the scheme prefix never reaches DNS or SNI.
+- **Stored address keeps the scheme.** `self.address` (set at line 666) keeps the string the operator wrote. `reconnect()` and `relogin_as()` read it at lines 1169 and 1212, and re-resolve it, so a reconnect or a donation rotation keeps the mode. The F3 test below guards this.
+- **Pin-guard message** (lines 619–626) now tells the operator to write `stratum+ssl://host:port` if the pool speaks TLS on that port, or to remove the pin if it does not.
+- **Log line** (line 662) reads `Connected to pool (plain TCP)` or the TLS equivalent. The heuristic suffix (`how`, line 642) is added only when the address had no scheme.
+- **Help, usage and docs.** `src/bin/minertim.rs`: usage line (line 20) lists the three address forms; the simple example (line 24) now uses `monerohash.com:9999` instead of `pool.supportxmr.com:443`, because that pool's certificate is a valid Let's Encrypt chain and the old example needed pins; a new example (line 28) shows `stratum+tcp://127.0.0.1:3333` for local P2Pool; the address description (lines 31–33) explains both schemes and the port guess. `README.md` lines 70–78 add a paragraph on choosing the mode. `mining.conf.example` lines 5–8 add the same guidance in the config file.
+
+**Files changed**
+
+From `git diff --stat origin/main...HEAD`, with `REVIEW_NET12.md` excluded (the reviewer's ledger, removed before merge). Four files, 262 insertions and 24 deletions:
+
+- `src/pool_connection.rs` (264 lines changed): new `resolve_endpoint` and constants at 350–387; `connect` at 597–666 (resolve, pin guard, endpoint dial, SNI, stored address, log line); `is_tls_port` unchanged; new tests in `mod tls_tests` at 2659–2833 (eight functions, listed under Verification).
+- `src/bin/minertim.rs` (9 lines changed): lines 20, 24, 28, 31–33.
+- `README.md` (9): lines 70–78.
+- `mining.conf.example` (4): lines 5–8.
+- `AUDIT.md` (this entry), `tasks/NET-12.md` (new), `tasks/README.md` (one line), `CLAUDE.md` (Current task paragraph).
+
+Commits on the branch, oldest first: `443789a` (code and tests, rust-implementer, Sonnet), `f274ddb` (`--help`), `7b9c56b` (README and `mining.conf.example`), `e37a85b` (lead: help example changed from plaintext `supportxmr:3333` to a pool with a valid certificate, so plaintext is not the headline), `bf16d95` (lead: review fixes F3, F4, F5, F6). Ledger commits: `40ed78e`, `efc051e`, `e8d0671`.
+
+**Verification Performed**
+
+Observed:
+
+- Lead, live: `stratum+tcp://pool.supportxmr.com:3333` with this branch's binary logged `Connected to pool (plain TCP)` and reached the pool. Before the rebase on NET-11, login then failed with the string-algo error; after it, a live run logged `Connected to pool (plain TCP)`, `Login successful` and an `Initial job` (2026-12-09), so that pool is now reachable in plaintext. Earlier on the branch, login had failed with the string-algo error (#77, fixed in NET-11, since merged to `main`; that is why the failure was seen on this branch before the rebase). The bare `pool.supportxmr.com:3333` takes the port guess, which is TLS.
+- Tests added. Implementer: `resolve_endpoint_honours_an_explicit_scheme` (2660), `an_unknown_scheme_is_an_error_not_a_guess` (2683), `a_pin_with_an_explicit_plaintext_scheme_is_refused` (2701), `an_explicit_ssl_scheme_on_an_unlisted_port_is_tls` (2747), `an_explicit_tcp_scheme_is_plaintext` (2756), `a_bare_address_still_uses_the_port_heuristic` (2826). Review fixes: `the_stored_address_keeps_its_scheme_so_a_reconnect_keeps_the_mode` (2771, F3) and `an_explicit_tcp_scheme_on_a_tls_listed_port_is_plaintext` (2804, F4). The F4 test binds the first free port of `TLS_PORTS` and fails, rather than skips, if none can be bound.
+- Implementer's deviation, recorded as a good one. The brief's pin test could not fail as written: port 1 is not in `TLS_PORTS`, so a guard that used only the bare-address heuristic would still refuse. The implementer added a port-3333 case and tightened the assertion to the interpolated `stratum+ssl://127.0.0.1:<port>`.
+- Break-tests, implementer: (a) scheme ignored, 3 tests fail; (c) pin guard using the bare heuristic, fails on the 3333 case. Its break-test (b) fails only the ssl test. The tcp test cannot tell the difference, because an ephemeral port is plaintext either way. `./scripts/mutants.sh resolve_endpoint tls_tests`: 7 of 7 mutants caught.
+- Break-tests, reviewer: M3 (SNI from `address`), M4 (`TcpStream::connect(address)`), M5 (case-sensitive scheme), M6 (pin guard on the endpoint) were all caught. Mutation A (store the endpoint instead of the address) and mutation B (`tls || is_tls_port(&endpoint)`) survived all 76 tests before the fixes. Lead, after the fixes: A fails only the F3 test; B fails only the F4 test. Sources restored.
+- Suite, lead, after the fixes: `pool_connection::tls_tests`, release, 78 passed and 1 ignored. Implementer's full suite, before the F3 and F4 tests were added: lib 218 and bin 22, clippy clean.
+- Reviewer, read only: SNI and DNS never see the scheme prefix. Bare addresses are unchanged. A pin with `stratum+ssl://` on an unlisted port reaches the pinned verifier. The reviewer ran 20 awkward inputs (IPv6, `@`, trailing `/`, whitespace, mixed-case scheme, empty host, `+443`, non-ASCII, nested scheme). In every case the TLS mode matched the scheme written.
+
+Inferred, not observed:
+
+- P2Pool's stratum port 3333 accepts plaintext, and its docs say TLS is also autodetected there since v4.1 with a self-signed certificate generated on each start unless `--tls-cert` is given. Source: p2pool `0fbec271` `README:186-193` and `docs/COMMAND_LINE.MD:141-147`, read by the docs subagent and not re-checked by the lead. No P2Pool instance was probed.
+
+**Review (Opus, pr-reviewer with model override, round 1): mergeable; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET12.md`, final commit `e8d0671` (`git show e8d0671:REVIEW_NET12.md`; the branch copy is removed before merge). Sealed predictions, written before the review: the heuristic-path log suffix would be untested; IPv6 and odd-host handling in `resolve_endpoint` would need attention; reconnect-keeps-mode would be untested; the docs would be fine; the change would be mergeable. Materialised: reconnect-keeps-mode untested (F3, fixed); the log suffix remains untested (not raised, left); IPv6 handling (F2, left); docs fine; mergeable.
+
+Findings:
+
+- **F3, minor, top recommendation, fixed in `22a2ac4`.** Reconnect keeping the mode had no test. Mutation A exposed it.
+- **F4, minor, fixed in `22a2ac4`.** Plaintext forced on a TLS-listed port was covered only by the pure table test, not by a connection test.
+- **F6, minor, fixed in `22a2ac4`.** "P2Pool serves plaintext on 3333" was unsourced on the branch. The README now cites P2Pool's docs.
+- **F5, nit, fixed in `22a2ac4`.** Usage line.
+- **F2, nit, pre-existing, left.** `stratum+ssl://[::1]:443` fails loudly because SNI rejects `[::1]`. No mode is downgraded.
+- **F1, nit, left.** Validation after the scheme is loose: `user@h`, a nested scheme and `h:3333:4444` are accepted. The mode is still the one written. Nothing is downgraded.
+- **F8, nit, left.** The commit body of `d56e1a8` describes an example that `b3f52e3` replaced. The squash-merge message should describe the final state.
+- **F7, process.** This entry.
+
+Missed: nothing known yet.
+
+**Not Established**
+
+- A TLS handshake through the pinned verifier on `stratum+ssl://` at an unlisted port. That path was read by the reviewer, and not run.
+- P2Pool's behaviour on 3333, including its autodetection and generated certificate. The docs are the only source; no P2Pool instance was probed.
+- The heuristic-path log suffix (`how`) has no test.
+- Reconnect keeping the mode is shown by a unit test on the stored string (F3). No live reconnect was run.
+- Whether `pool.supportxmr.com` keeps serving plaintext on 3333 beyond 2026-12-09.
+- CI has not run. There is no pull request for this branch.
+- The validation looseness (F1) and the IPv6 error (F2) are unfixed, as recorded above.
+
 ### TEST-02 (2026-12-09): ISUB_R with imm32 = 0x80000000 (upstream RandomX#326) is pinned — on both arms and in the gate
 
 **Request / Goal**

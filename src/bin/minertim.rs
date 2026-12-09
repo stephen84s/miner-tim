@@ -17,17 +17,20 @@ fn main() {
     if args.len() < 3 || args.iter().any(|a| a == "--help" || a == "-h") {
         eprintln!("MinerTim - Monero (XMR) CPU miner (pure Rust, rx/0 full mode)");
         eprintln!();
-        eprintln!("Usage: {} <pool:port> <wallet> [threads] [--donate-level N] [--native-loop on|off]", args[0]);
+        eprintln!("Usage: {} <pool:port|stratum+tcp://pool:port|stratum+ssl://pool:port> <wallet> [threads] [--donate-level N] [--native-loop on|off]", args[0]);
         eprintln!("       {:width$}  [--verify-shares on|off] [--tls-fingerprint <sha256-hex>[,<sha256-hex>...]]", "", width = args[0].len());
         eprintln!();
         eprintln!("Examples:");
-        eprintln!("  {} pool.supportxmr.com:443 4...address 4", args[0]);
+        eprintln!("  {} monerohash.com:9999 4...address 4", args[0]);
         eprintln!("  {} pool.hashvault.pro:443 4...address --donate-level 1", args[0]);
         eprintln!("  {} pool.hashvault.pro:443 4...address --tls-fingerprint a1b2...  # self-signed pool", args[0]);
         eprintln!("  {} pool.supportxmr.com:443 4...address --tls-fingerprint a1b2...,c3d4...,e5f6...  # one pin per server", args[0]);
+        eprintln!("  {} stratum+tcp://127.0.0.1:3333 4...address  # local P2Pool (plaintext)", args[0]);
         eprintln!();
         eprintln!("Arguments:");
-        eprintln!("  pool:port    Mining pool address with port (TLS auto-detected)");
+        eprintln!("  pool:port    Mining pool address with port: pool:port, or stratum+tcp://pool:port /");
+        eprintln!("               stratum+ssl://pool:port to choose plaintext or TLS explicitly");
+        eprintln!("               (otherwise TLS is guessed from the port)");
         eprintln!("  wallet       Monero wallet address");
         eprintln!("  threads      Number of mining threads (default: {} = cores minus one,",
             minertim::miner::recommended_thread_count());

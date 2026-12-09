@@ -347,6 +347,44 @@ fn is_tls_port(address: &str) -> bool {
         .unwrap_or(true) // default to TLS if unsure
 }
 
+const SCHEME_SSL: &str = "stratum+ssl://";
+const SCHEME_TCP: &str = "stratum+tcp://";
+
+/// Where to connect and whether to use TLS, from a pool argument.
+/// `stratum+ssl://host:port` forces TLS and `stratum+tcp://host:port` forces
+/// plaintext (case-insensitive, as xmrig's Url.cpp). Any other `scheme://` is
+/// an error rather than a guess. A bare `host:port` keeps the old port
+/// heuristic (`is_tls_port`) so existing configurations do not change (#65).
+fn resolve_endpoint(address: &str) -> Result<(String, bool), String> {
+    let has_prefix = |scheme: &str| {
+        address
+            .get(..scheme.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+    };
+    let (rest, tls) = if has_prefix(SCHEME_SSL) {
+        (&address[SCHEME_SSL.len()..], true)
+    } else if has_prefix(SCHEME_TCP) {
+        (&address[SCHEME_TCP.len()..], false)
+    } else if let Some((scheme, _)) = address.split_once("://") {
+        return Err(format!(
+            "unsupported pool scheme '{scheme}://' in '{address}'. Use {SCHEME_TCP}host:port \
+             for plaintext or {SCHEME_SSL}host:port for TLS, or a bare host:port to have \
+             TLS guessed from the port."
+        ));
+    } else {
+        return Ok((address.to_string(), is_tls_port(address)));
+    };
+    let valid = rest
+        .rsplit_once(':')
+        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok());
+    if !valid {
+        return Err(format!(
+            "expected host:port after the scheme in '{address}', got '{rest}'"
+        ));
+    }
+    Ok((rest.to_string(), tls))
+}
+
 pub struct PoolConnection {
     /// Single shared session: the receiver thread, share submits, and
     /// keepalives all go through this one stream, guarded by the mutex.
@@ -559,32 +597,36 @@ impl PoolConnection {
     pub fn connect(&self, address: &str) -> Result<(), String> {
         log::info!("Connecting to pool: {}", address);
 
+        // Resolved first, so a malformed scheme fails before anything else and
+        // the pin guard below sees the TLS mode the connection will really use.
+        let (endpoint, tls) = resolve_endpoint(address)?;
+        let guessed = !address.contains("://");
+
         // Checked before the socket is opened: this reads only `address`, and
         // sitting behind `TcpStream::connect` made the test for it depend on a
         // third party's routing — 75 s when one A record blackholes, and a
         // *failure* rather than a skip with no route at all.
         //
-        // A pin is a security decision, and TLS here is inferred from the port
-        // rather than asked for. Connecting in plaintext while the log reports a
-        // pin would leave the operator believing the pool is authenticated when
-        // nothing is: worse than not offering pinning at all. Observed on
-        // `gulf.moneroocean.stream:20128`, which really does speak TLS but is
-        // not in TLS_PORTS — so the pin was accepted, announced, and ignored.
-        if self.pinned.is_some() && !is_tls_port(address) {
+        // A pin is a security decision. Connecting in plaintext while the log
+        // reports a pin would leave the operator believing the pool is
+        // authenticated when nothing is: worse than not offering pinning at
+        // all. Observed on `gulf.moneroocean.stream:20128`, which really does
+        // speak TLS but is not in TLS_PORTS — so, with TLS inferred from the
+        // port, the pin was accepted, announced, and ignored. Writing the pool
+        // as `stratum+ssl://` now fixes that case (#65); a bare address still
+        // falls back to the port guess, and this guard still catches it.
+        if self.pinned.is_some() && !tls {
             return Err(format!(
-                "a TLS certificate is pinned, but port {} is not treated as a TLS port, so \
-                 the connection would be plaintext and the pin would do nothing. Refusing \
-                 rather than connecting unauthenticated.\n  \
-                 If this pool speaks TLS on that port, it needs adding to TLS_PORTS \
-                 ({:?}).\n  \
+                "a TLS certificate is pinned, but the connection to {endpoint} would be \
+                 plaintext and the pin would do nothing. Refusing rather than connecting \
+                 unauthenticated.\n  \
+                 If this pool speaks TLS on that port, write the pool as \
+                 {SCHEME_SSL}{endpoint}.\n  \
                  If it does not, remove the pin — there is no certificate to pin.",
-                address.rsplit_once(':').map(|(_, p)| p).unwrap_or("?"),
-                TLS_PORTS,
             ));
         }
 
-
-        let tcp_stream = TcpStream::connect(address)
+        let tcp_stream = TcpStream::connect(endpoint.as_str())
             .map_err(|e| format!("TCP connect failed: {}", e))?;
 
         tcp_stream
@@ -597,11 +639,16 @@ impl PoolConnection {
             .set_nodelay(true)
             .map_err(|e| format!("Set nodelay failed: {}", e))?;
 
-        let pool_stream = if is_tls_port(address) {
-            let host = address
+        let how = if guessed {
+            " [from port heuristic; use stratum+ssl:// or stratum+tcp:// to choose]"
+        } else {
+            ""
+        };
+        let pool_stream = if tls {
+            let host = endpoint
                 .rsplit_once(':')
                 .map(|(h, _)| h)
-                .unwrap_or(address);
+                .unwrap_or(&endpoint);
 
             let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
                 .map_err(|e| format!("Invalid server name '{}': {}", host, e))?;
@@ -609,10 +656,10 @@ impl PoolConnection {
             let tls_conn = rustls::ClientConnection::new(self.tls_config.clone(), server_name)
                 .map_err(|e| format!("TLS setup failed: {}", e))?;
 
-            log::info!("Connected to pool (TLS): {}", address);
+            log::info!("Connected to pool (TLS): {}{}", address, how);
             PoolStream::Tls(rustls::StreamOwned::new(tls_conn, tcp_stream))
         } else {
-            log::info!("Connected to pool (plain TCP): {}", address);
+            log::info!("Connected to pool (plain TCP): {}{}", address, how);
             PoolStream::Plain(tcp_stream)
         };
 
@@ -2712,6 +2759,120 @@ mod tls_tests {
         assert!(
             err.contains("pinned") && err.contains("plaintext"),
             "the error must explain why, got: {err}"
+        );
+    }
+
+    #[test]
+    fn resolve_endpoint_honours_an_explicit_scheme() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("stratum+ssl://h:1", "h:1", true),
+            ("STRATUM+SSL://h:3333", "h:3333", true),
+            // The scheme beats the port: 443 is in TLS_PORTS.
+            ("stratum+tcp://h:443", "h:443", false),
+            ("stratum+tcp://127.0.0.1:3333", "127.0.0.1:3333", false),
+            // Bare addresses keep the port heuristic exactly as before (#65).
+            ("h:443", "h:443", true),
+            ("h:3333", "h:3333", true),
+            ("h:12345", "h:12345", false),
+            ("nohost", "nohost", true),
+        ];
+        for &(input, endpoint, tls) in cases {
+            assert_eq!(
+                resolve_endpoint(input),
+                Ok((endpoint.to_string(), tls)),
+                "resolve_endpoint({input:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_scheme_is_an_error_not_a_guess() {
+        for input in [
+            "ssl://h:1",
+            "http://h:1",
+            "stratum+tls://h:1",
+            "stratum+tcp://",
+            "stratum+ssl://h",
+            "stratum+ssl://h:notaport",
+        ] {
+            assert!(
+                resolve_endpoint(input).is_err(),
+                "{input:?} must be refused, got {:?}",
+                resolve_endpoint(input)
+            );
+        }
+    }
+
+    #[test]
+    fn a_pin_with_an_explicit_plaintext_scheme_is_refused() {
+        // Port 1: nothing listens, so reaching the socket would fail with a
+        // different (TCP connect) error. Port 3333: in TLS_PORTS, so a guard
+        // that fell back to the port guess would let it through. Either way
+        // the assertion is on the pin message, naming the exact fix.
+        let conn = PoolConnection::with_tls_pins(
+            crate::donate::DEFAULT_DONATE_LEVEL,
+            Some(vec![parse_cert_fingerprint(SAMPLE).unwrap()]),
+        );
+        for endpoint in ["127.0.0.1:1", "127.0.0.1:3333"] {
+            let err = conn
+                .connect(&format!("stratum+tcp://{endpoint}"))
+                .expect_err("a pin with an explicit plaintext scheme must be refused");
+            assert!(
+                err.contains("pinned") && err.contains(&format!("stratum+ssl://{endpoint}")),
+                "expected the pin-guard error for {endpoint}, got: {err}"
+            );
+        }
+    }
+
+    /// Binds an ephemeral port (never in `TLS_PORTS`), holds whatever connects,
+    /// connects `PoolConnection` to it with `prefix` in front, and returns the
+    /// connection for the caller to inspect the stream variant.
+    fn connect_to_local_listener(prefix: &str) -> PoolConnection {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        assert!(
+            !TLS_PORTS.contains(&port),
+            "ephemeral port {port} collides with TLS_PORTS; the test would prove nothing"
+        );
+        // Hold the accepted socket for the life of the process: the test only
+        // looks at which stream type `connect` installed, and `connect` does
+        // not handshake, so nothing is ever read from it.
+        thread::spawn(move || {
+            if let Ok((sock, _)) = listener.accept() {
+                std::mem::forget(sock);
+            }
+        });
+        let conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+        conn.connect(&format!("{prefix}127.0.0.1:{port}"))
+            .expect("connect to a local listener");
+        conn
+    }
+
+    #[test]
+    fn an_explicit_ssl_scheme_on_an_unlisted_port_is_tls() {
+        let conn = connect_to_local_listener("stratum+ssl://");
+        assert!(
+            matches!(&*conn.stream.lock(), Some(PoolStream::Tls(_))),
+            "stratum+ssl:// must force TLS on a port the heuristic would call plaintext"
+        );
+    }
+
+    #[test]
+    fn an_explicit_tcp_scheme_is_plaintext() {
+        let conn = connect_to_local_listener("stratum+tcp://");
+        assert!(
+            matches!(&*conn.stream.lock(), Some(PoolStream::Plain(_))),
+            "stratum+tcp:// must connect in plaintext"
+        );
+    }
+
+    #[test]
+    fn a_bare_address_still_uses_the_port_heuristic() {
+        let conn = connect_to_local_listener("");
+        assert!(
+            matches!(&*conn.stream.lock(), Some(PoolStream::Plain(_))),
+            "a bare address on a port outside TLS_PORTS must stay plaintext, as before #65"
         );
     }
 

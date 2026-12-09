@@ -85,18 +85,24 @@ from a copy; `git diff --quiet src/` confirmed after every run):
 | M6: pin guard `!is_tls_port(&endpoint)` instead of `!tls` | caught — pin test, 3333 case |
 
 F3 (minor, test gap; top recommendation) — mutation A survives. The code is
-correct today (original string stored, reconnect/relogin_as re-resolve), but
-nothing guards it. The regression it permits is exactly the silent downgrade
-this change exists to prevent: `stratum+ssl://gulf.moneroocean.stream:20128`
-with no pin connects over TLS, then after any reconnect or the first donation
-`relogin_as` the stored bare `…:20128` is guessed plaintext (20128 is not in
-TLS_PORTS) and the session — wallet login included — goes out in the clear with
-no error and no pin to trip the guard. The existing reconnect tests set
-`conn.address` by hand to bare addresses, so they cannot see it. Fix: a test
-that `connect`s `stratum+ssl://127.0.0.1:<ephemeral>`, triggers `reconnect()` or
-`relogin_as()` (listener accepting twice), and asserts `PoolStream::Tls`
-afterwards; or at minimum assert `*conn.address.lock() == "stratum+ssl://…"`
-after `connect`.
+correct today (original string stored; `reconnect`/`relogin_as` re-resolve), but
+nothing guards it: the existing reconnect tests set `conn.address` by hand to
+bare addresses. What a regression would expose, stated no wider than it is:
+- Pinned pool: a reconnect that lost the scheme on an unlisted port hits the
+  pin guard and is refused loudly. Not exposed.
+- Self-signed pool unpinned (e.g. gulf:20128, `CN=mining.proxy`): never connects
+  over TLS in the first place. Not exposed.
+- Exposed case: an unpinned pool with a valid certificate on a port not in
+  TLS_PORTS, written `stratum+ssl://`. After a reconnect or the first donation
+  `relogin_as`, the stored bare `host:port` is guessed plaintext. Most likely the
+  TLS listener rejects the plaintext JSON and the miner loops loudly on
+  "Reconnect failed" — but each attempt sends the login line, wallet included,
+  in clear. It is fully silent only if the endpoint accepts both TLS and
+  plaintext on one port.
+Fix: a test that `connect`s `stratum+ssl://127.0.0.1:<ephemeral>`, triggers
+`reconnect()` or `relogin_as()` (listener accepting twice), and asserts
+`PoolStream::Tls` afterwards; at minimum assert
+`*conn.address.lock() == "stratum+ssl://…"` after `connect`.
 
 F4 (minor, test gap) — mutation B survives. The headline fix (plaintext forced
 on a listed port, supportxmr:3333 / P2Pool) is covered only by the pure
@@ -107,9 +113,12 @@ pool), hence minor. Fix: bind 127.0.0.1:3333 (or 9999/14433, unprivileged) and
 assert `PoolStream::Plain` for `stratum+tcp://` — failing loudly, not skipping,
 if the port is busy.
 
-Implementer evidence reproduced: (b) and (c) match M3/M6-style results; the
-claim "mutants.sh resolve_endpoint → 7/7" was not re-run (mutants.sh only mutates
-the named function, which is why A and B — both in `connect` — were not in it).
+Implementer evidence: (c) (pin guard on the bare heuristic) reproduced in
+substance by M6. (a) and (b) as the implementer wrote them were not run — M3/M4
+are different mutations. "mutants.sh resolve_endpoint → 7/7" not re-run.
+`scripts/mutants.sh` is scoped by a function regex (header: "Scope is
+everything… Always pass both"), so a `resolve_endpoint` run cannot mutate
+`connect`, where A and B live.
 
 ### Item 6 — docs and audit
 
@@ -151,7 +160,9 @@ trailer — no session URL was given.
 
 No blocker, no major. The change is correct: mode and endpoint agree on every
 probed input, the scheme cannot reach SNI or DNS, bare addresses behave as
-before, and reconnect/relogin keep the mode by construction. **Mergeable after
-F3** (add the reconnect/relogin mode-retention test — it is the one path where a
-one-token regression silently sends a session in plaintext). F4 recommended;
-F5–F8 are doc/process tidy-ups.
+before, and reconnect/relogin keep the mode by construction. **Mergeable.**
+F3's test is strongly recommended before merge (a one-token regression there
+would put the login line in clear on reconnect for an unpinned
+`stratum+ssl://` pool on an unlisted port, and no test would notice); it is a
+minor test gap in correct code, not a gate. F4 recommended; F5–F8 are
+doc/process tidy-ups.

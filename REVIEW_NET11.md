@@ -169,3 +169,70 @@ No PR, so no CI evidence exists either way.
 | 7 | Concurrency (current_job clear) | in progress |
 
 ## Findings (round 2)
+
+### R2-1 — F1 fix (withdraw on foreign algo): correct; no defect found
+Traced every reader and writer of `current_job` (`grep -n current_job src/pool_connection.rs`;
+`get_work` callers across `src/`):
+- **Writers** are `login()` (L707), `reconnect()` (L1120), `relogin_as()` (L1188) and
+  `handle_pool_message()` (clear L1247, install L1280). All run on the receiver thread
+  (`receiver_loop` L958 is the only caller of the last three; `login` runs from them or from
+  `initialize` before the receiver is spawned). Single writer, so no lost update between the
+  clear and a following install.
+- **Reader** is only `get_work()`, called only by `miner.rs:630`. On `None` a worker sleeps 100 ms
+  and re-polls (`miner.rs:630-635`); it keeps its cached `Arc<Job>` and VM. Nothing else
+  (stats, rotation gate, keepalive, silence detector) reads `current_job`.
+- **Silent-pool detector (NET-02)** keys on `last_recv` (bytes received, L970-1108), not on
+  `current_job`; the foreign job itself refreshes `last_recv`. A withdrawn job cannot trigger a
+  reconnect loop.
+- **Re-pickup after the gap**: `parse_job` makes a fresh `Arc` per job and the worker's cached
+  `Arc` keeps the old allocation alive, so `is_new_job`'s `Arc::ptr_eq` cannot alias (no ABA);
+  a worker with no cache returns true. Pipeline state is reset by `is_new_job`. The new test's
+  third step (j3) shows reinstall at the handler level.
+- **In-flight work**: a worker that fetched j1 before the clear finishes at most one hash (plus
+  the verifier's reference hash if it found a share), and `submit_share` checks only
+  `generation`, which the withdraw does not bump. So such a share is still sent and, if the pool
+  has abandoned j1, rejected. Same race as any ordinary job replacement; window is one hash.
+  Strictly better than round 1's behaviour (continuous stale submissions). Info, no action.
+- **Consistency with `login()`**: login with a foreign initial job returns `Err` → reconnect
+  loop (loud `warn!` per attempt); mid-session it stays connected, idle, with an `error!` per
+  foreign job. Different shapes, both fail closed and both loud. A donation rotation during a
+  pause goes through `login()` and becomes the reconnect loop (round-1 F6, pre-existing).
+- xmrig cite verified against v6.27.0 `Client.cpp` (fetched 2026-12-09): `parseNotification`
+  L806-818 calls `close()` when `parseJob` fails; `parseJob` fails on `verifyAlgorithm`
+  (L424-427, code 6). Accurate for an algo the miner will not mine. (Nuance: xmrig also closes on
+  a *malformed* job, where MinerTim keeps the previous job — pre-existing, outside this diff.)
+
+### R2-2 — F2 aliases: correct
+`Algorithm.cpp` @v6.27.0 L79 `kRX_0 = "rx/0"`, L253-257 aliases `randomx/0`, `randomx/test`,
+`rx/test`, `randomx`, `rx` — all RX_0; `rx/2`, `rx/v2`, `randomx/v2` map to RX_V2 (L258-259) and
+are refused here, as they must be. xmrig compares with `strcasecmp` (L173), matching
+`eq_ignore_ascii_case`. Non-string `algo`: xmrig `Json::getString` (Client.cpp L386) treats it as
+absent; the doc comment states the divergence and its fail-safe direction correctly.
+
+### R2-3 — F3 comment placement: fixed
+New block has its own comment; the malformed-job comment now heads the malformed-job `warn!`
+and its "previous one stays in force" is still true for that path.
+
+### R2-4 — Tests: new test is load-bearing (break-tested)
+Copy at scratchpad, restored by `cp` after each; `git status` clean afterwards.
+- M1 delete the `*current = None` block → `a_mid_session_job_for_another_algo_withdraws_the_current_job`
+  FAILS at L2927 (the withdraw assertion). Confirms the lead's break-test.
+- M2 delete `parse_job`'s `job_algo_unsupported` guard → same test FAILS at L2927 (j2 installed
+  after the clear). So the test also guards install-refusal at handler level, closing round-1 F4.
+- M3 drop `"rx/test"` from the alias list → `job_algo_is_checked_and_aliases_accepted` FAILS at L1803.
+Not covered (acceptable): the `error!` text; that `generation` is not bumped by the withdraw.
+
+### R2-5 — Minor (doc accuracy): AGENTS.md L159 was edited but still says `"pass":"android"`
+The line was rewritten to fix `agent` and `algo`, yet keeps `"pass":"android"`; `login()` sends
+`"pass": "x"` (pool_connection.rs:655) and CLAUDE.md:661 says `"x"`. A line touched to be made
+accurate should be accurate. (AGENTS.md is broadly Android-era stale — no Android code is in the
+tree — so this is minor, not a blocker.)
+
+### R2-6 — Info: PLAN_RANDOMX_V2.md L109/L232 still describe the pre-NET-11 world
+L232 "send `"rx/0"` for now; pools should auto-detect from job major_version" is not
+contradicted outright (the login still offers only rx/0), but after #67 a job tagged `rx/2` is
+refused and withdraws work, and absent `algo` is treated as rx/0 regardless of blob version
+(round-1 F8). Worth one line in the plan when F8 is tracked; not this PR's to fix.
+
+### R2-7 — Info: pr-reviewer.md L115 now an over-long line
+Pure formatting; the content is correct.

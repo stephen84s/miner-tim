@@ -21,7 +21,7 @@ fn main() {
         eprintln!("       {:width$}  [--verify-shares on|off] [--tls-fingerprint <sha256-hex>[,<sha256-hex>...]]", "", width = args[0].len());
         eprintln!();
         eprintln!("Examples:");
-        eprintln!("  {} stratum+tcp://pool.supportxmr.com:3333 4...address 4", args[0]);
+        eprintln!("  {} monerohash.com:9999 4...address 4", args[0]);
         eprintln!("  {} pool.hashvault.pro:443 4...address --donate-level 1", args[0]);
         eprintln!("  {} pool.hashvault.pro:443 4...address --tls-fingerprint a1b2...  # self-signed pool", args[0]);
         eprintln!("  {} pool.supportxmr.com:443 4...address --tls-fingerprint a1b2...,c3d4...,e5f6...  # one pin per server", args[0]);

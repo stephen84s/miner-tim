@@ -8570,7 +8570,74 @@ Missed: nothing known yet at the time of writing.
 
 - **supportxmr end to end: connection and login established, share acceptance not.** The lead ran this branch's release binary against `pool.supportxmr.com:443` with SEC-04's three pins, six consecutive connects on 2026-12-09 (1 thread, each killed after about 7 s). All six logged `Connected to pool (TLS)`, `Login successful` and an `Initial job`, across what the round-robin handed out. That demonstrates #64 and #77 together on the real pool. What it does not show is a full dataset build, a share found, submitted and **accepted**: that takes the ~46 s dataset build plus time to find a share at difficulty 75,000, and needs a longer run. Not established.
 - **Live mid-session algorithm switch.** No pool was available to probe for a job that changes algorithm after login. The withdraw path is exercised by a test, not by a live pool.
-- **CI** has not run on this branch. CI runs only on pull requests, and none is open yet.
+- **CI** results are the PR's five required checks, which must be green to merge; this entry was written before they ran, so they are not recorded here.
 - **xmrig line numbers.** The brief cites `Client.cpp` L806-818. The code comment at `src/pool_connection.rs:1238` cites L808-815. The two disagree; the brief's figure is recorded here as the lead's, and the discrepancy is not resolved.
 - **R2-4 is untested**, and the malformed-job warning term it covers is unexercised.
 - **Absent `algo` as rx/0** after the v2 fork is a wrong-hash path (F8, #80), not fixed here.
+
+### TEST-02 (2026-12-09): ISUB_R with imm32 = 0x80000000 (upstream RandomX#326) is pinned — on both arms and in the gate
+
+**Request / Goal**
+
+Issue #71. Upstream tevador/RandomX#326 (commit 0dea273) fixed an ARM64 JIT bug: `ISUB_R` with src == dst and imm32 = 0x80000000 was emitted by negating the immediate, and -(-2^31) == -2^31 in 32 bits, so the hash came out wrong. xmrig fixed the same defect in PR #3826. RESEARCH-03 recorded that MinerTim is not affected, but nothing pinned it: the existing `test_jit_isub_r_imm` uses imm = 30, which the defect does not touch. This change adds a regression test that fails on the defect, on each of the two evaluation paths that can carry it, and in the `verify-jit` gate. **Test-only: no non-test line in `src/` changed.**
+
+Why MinerTim is not affected (lead, by reading): `emit_isub_r` loads the immediate with `mov_imm64` and does a 64-bit `sub`. It never negates the immediate.
+
+**Files Changed**
+
+From `git diff --stat origin/main...HEAD`, with `REVIEW_TEST02.md` excluded (it is the reviewer ledger, to be removed before merge). The branch diff before this entry was 8 files, +40 −10:
+
+- `src/randomx/tests.rs`, +18 (lines 419–436; fn at 427): KAT `full_hash_tests::test_full_hash_v1_isub_r_imm_i32_min`. It is upstream `test_f` (tests.cpp @9d3e606, L1016–1030). Upstream hashes the key with `initCache` over N−1 bytes, so the key is the first 31 bytes of `key_u`; the test asserts `key.len() == 31`. Expected hash `78af2a18…4435a8`.
+- `src/randomx/jit/compiler.rs`, +12 (lines 1321–1331; fn at 1325): unit test `jit::compiler::tests::test_jit_isub_r_imm_i32_min`. It builds IsubR with dst 0, src 8, imm `0xFFFF_FFFF_8000_0000`, sets r0 = 100, and asserts r0 == 100 + 2^31.
+- `scripts/verify-jit.sh`, ±4: `EXPECTED_PASSES` 92 → 94 (line 65); the filter comments 66 → 67 (line 64) and 15 → 16 (line 41); the jit-unit comment at line 36 is 67 as well.
+- `.github/workflows/jit.yml`, ±2: comments at lines 22 and 173, 92 → 94.
+- `CLAUDE.md`, ±1: line 512, the platform-coverage "92 tests" → "94 tests".
+- `.claude/agents/_shared-context.md` (line 77), `.claude/agents/ci-reviewer.md` (line 56) and `.claude/agents/jit-reviewer.md` (line 85): 92 → 94, one line each.
+- Record files, from this entry: `AUDIT.md` (this entry), `tasks/TEST-02.md` (new), `tasks/README.md` (one line), `CLAUDE.md` (Current task paragraph).
+
+The `src/randomx/jit/compiler.rs` and `src/randomx/tests.rs` hunks are both inside `#[cfg(test)]` modules.
+
+**Behaviour changes**
+
+None to shipped code. The gate now asserts 94 passing tests where it asserted 92.
+
+**Verification Performed**
+
+Observed, with the commands and results recorded by whoever ran them:
+
+- Implementer: `make verify-jit` printed GATE PASSED on Darwin arm64, 94 passed in debug and in release. Full release suite: lib 205 passed / 3 ignored; bin 20 passed.
+- Reviewer (jit-reviewer, round 1): re-ran `make verify-jit`, GATE PASSED, 94/94 in both profiles.
+- Break-test, the defect the tests claim to catch: in `emit_isub_r`'s immediate path, the 64-bit `mov_imm64` + `sub` was replaced by a 32-bit negate and add: `mov_imm64(X0, ((imm as i32).wrapping_neg() as i64) as u64)` then `add_reg`. Results: both new tests FAIL; the old `test_jit_isub_r_imm` still passes. The implementer ran this first, the lead then ran it independently, and the reviewer ran it a third time.
+- Reviewer, across the whole gate filter set under the same mutation: 114 passed, 2 failed. Only the two new tests catch it. This closes a real gap: before this change, nothing in the gate caught the defect.
+- Same reviewer, same defect in the interpreter's `IsubR` path: the KAT's interpreter arm fails. Each arm of the KAT fails independently, so a single-arm regression cannot hide behind the other.
+- Reviewer read `vm.rs:613–619`: the decode of src == dst to `src = 8` with a sign-extended imm32 is the same as the unit test assumes.
+
+Not a verification, recorded because it was run: the implementer ran `./scripts/mutants.sh emit_isub_r isub_r_imm`, which reported "4 caught". That is **not** evidence for this change. The four mutants are generic operator mutations, and the old imm = 30 test kills all four on its own. `cargo-mutants` never generates the #326 mutation. The hand break-tests above are the evidence, and the mutants run is not cited for anything else.
+
+Corrections made during review, before this entry:
+
+- N1: the KAT doc comment said the key was built by a "strlen-based helper". Upstream drops the 32nd byte in `initCache`, which hashes N−1 bytes. Corrected in commit cad93f9.
+- N2: the issue text said the unit test is "compared against the interpreter". It is not. The unit test compares against an independently computed constant (r0 + 2^31). The interpreter comparison is in the KAT. The unit test is the JIT-only check.
+
+**Review (Opus, jit-reviewer, round 1): mergeable; 0 blocker, 0 major; 0 false positives.**
+
+Ledger `REVIEW_TEST02.md`, final commit `7f28d96` (`git show 7f28d96:REVIEW_TEST02.md`; the branch copy is removed before merge). Sealed predictions were written before the reviewer was spawned. Predicted: native-loop coverage of the edge case only by code reading (minor); the src == dst → src = 8 decode not pinned by a test; mergeable. Result: the native-loop gap was confirmed and filed as M3 (predicted). The decode prediction did not materialise: the reviewer verified `vm.rs:613–619` sign-extends the same way, so there is nothing to pin. Mergeable held.
+
+Findings:
+
+- **M3** (minor, predicted): no test runs the edge case through the native loop, which is the default mining path. Filed as #78. The fix would add one injected case to `native_loop_diff_tests`.
+- **M1** (minor, unpredicted): the KAT's JIT arm does not assert that the JIT was actually allocated. If `MAP_JIT` failed, `RandomXVm::new` would fall back to the interpreter, and the JIT arm would still pass. Mitigated by the gate's existing `full_mode_v1_vm_reports_the_native_loop_effective`. There is no accessor for this in `vm.rs`, and adding one would change `vm.rs`, so it was left as is.
+- **M2** (minor, unpredicted): the `mutants.sh` "4 caught" line above is not evidence for this change (see Verification Performed).
+- **N1** and **N2** (nit, unpredicted): both corrected, as above.
+
+False positives: 0. Missed: nothing known yet.
+
+**Not Established**
+
+- Linux aarch64: every result recorded above is Darwin arm64. `jit-linux-arm` is one of the PR's required checks and must be green to merge, but its result is not recorded here.
+- The native-loop execution of the edge case. The native loop was reviewed by code reading only (the same `emit_body` path). No test executes the edge case through it. Filed as #78.
+- That the defect is absent from the production build by any measure other than these tests. The break-tests show the tests would catch it; they do not show the current code is correct on hardware other than the one tested.
+- The `mutants.sh` run is not evidence for this change (see Verification Performed).
+- The reviewer ledger sha above is a placeholder. The branch copy is removed before merge, and the sha must be filled in before this entry is final.
+
+- `RELEASING.md:59` ("the aarch64 JIT gate: 92 tests") was found by the scribe and corrected to 94 by the lead. `PERF1_CRITERION.md:91` carries 92 in a dated measurement note and is left as history.

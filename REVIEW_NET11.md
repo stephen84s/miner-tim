@@ -160,13 +160,13 @@ No PR, so no CI evidence exists either way.
 
 | # | Item | Status |
 |---|------|--------|
-| 1 | Correctness of change | in progress |
-| 2 | Silent failure | pending |
+| 1 | Correctness of change | done — R2-1, R2-2 |
+| 2 | Silent failure | done — withdraw is logged at error! per foreign job; no swallowed error |
 | 3 | Safety switches | n/a (none touched) |
-| 4 | Tests / break-tests | pending |
-| 5 | Resource use | pending |
-| 6 | Docs / audit | pending |
-| 7 | Concurrency (current_job clear) | in progress |
+| 4 | Tests / break-tests | done — R2-4 (3 mutations, all caught) |
+| 5 | Resource use | done — nothing allocated; paused workers keep VM and one Arc<Job> (pre-existing reconnect behaviour) |
+| 6 | Docs / audit | done — R2-3, R2-5, R2-6, R2-7; NET-11 AUDIT entry still absent (round-1 F7 stands) |
+| 7 | Concurrency (current_job clear) | done — R2-1 |
 
 ## Findings (round 2)
 
@@ -236,3 +236,23 @@ refused and withdraws work, and absent `algo` is treated as rx/0 regardless of b
 
 ### R2-7 — Info: pr-reviewer.md L115 now an over-long line
 Pure formatting; the content is correct.
+
+## Verification performed (round 2)
+- `rtk proxy cargo test` (debug, aarch64 macOS): lib 216 passed / 0 failed / 3 ignored; bin 22
+  passed; doctests 0 (none exist). Higher than round 1's 206+20 because the branch was rebased
+  onto a newer `origin/main` and this commit adds a test.
+- `cargo clippy --all-targets --locked -- -D warnings`: clean (aarch64 macOS only; CI's x86_64
+  Linux lint not reproduced, and no PR exists so CI has not run).
+- Break-tests M1-M3 as in R2-4; working tree clean afterwards.
+- xmrig v6.27.0 `Algorithm.cpp` and `Client.cpp` fetched from raw.githubusercontent.com.
+
+Not verified: behaviour against a live pool that switches algo mid-session (none exists to
+probe); the x86_64 CI jobs.
+
+## Verdict (round 2)
+**Mergeable once the AUDIT.md entry exists.** No blocker or major. The F1 withdraw is
+correct under concurrency: single writer, workers idle on `None`, the silence detector is
+unaffected, re-pickup is sound, and the in-flight window is one hash. F2, F3 and F5 are fixed
+and the F2 citation is accurate. The new handler test fails under both relevant mutations.
+Before merge: fix R2-5 (one-word doc fix) if convenient, and write the NET-11 AUDIT entry with
+both review rounds (round-1 F7). R2-6 and R2-7 are optional.

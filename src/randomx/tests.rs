@@ -420,7 +420,7 @@ mod full_hash_tests {
     /// a program containing ISUB_R with src == dst and imm32 = 0x80000000,
     /// which the upstream ARM64 JIT got wrong by negating the immediate
     /// (-(-2^31) == -2^31). The key is 31 bytes — upstream's 32nd byte is a NUL
-    /// that its `strlen`-based helper drops. Run through the interpreter
+    /// that upstream's `initCache` drops (it hashes `N - 1` bytes). Run through the interpreter
     /// (`vm::calculate_hash`) and, on aarch64, through the body JIT
     /// (`RandomXVm::new`, light mode).
     #[test]

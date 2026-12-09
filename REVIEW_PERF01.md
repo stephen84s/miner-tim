@@ -5,7 +5,9 @@ Reviewer tier: **Opus** (claude-opus-5-5), spawned cold. Scope: `src/randomx/sup
 workflow, Makefile or scripts changes, so nothing is handed off — except that the issue
 says any speed-up claim belongs to `jit-reviewer`; none is claimed (see item 6).
 
-Base: `git fetch origin`; `origin/main` = 0307f78 = merge-base. Branch is up to date.
+Base: reviewed 547bba3 on merge-base 0307f78 (origin/main at review start). **main moved during the
+review** to 99f0ad9 (TEST-04 #85, NET-13 #86); `git diff --stat 0307f78 99f0ad9 -- src/randomx/` is
+empty, so no textual conflict with this diff is expected, but the branch is now behind main.
 No PR exists, so no CI has run; nothing here is evidenced by CI.
 
 ## Predictions (written before running anything)
@@ -91,9 +93,10 @@ from it after each mutation; `cmp` against 547bba3 confirms pristine, `git statu
 - **MA, release** (no debug_assert): in `new`, `randomx_reciprocal(imm32).wrapping_add((imm32 >
   0x8000_0000) as u64)` — wrong only for divisors above 2^31. Result: 12 failed, 3 passed. Failed:
   both new reciprocal tests, `dataset_items_match_pre_change_reference`, the 4 dataset KATs, the 5
-  light-mode v1 hash vectors. Passed (expected — they do not execute IMUL_RCP from `new` or do not
-  execute at all): `test_randomx_reciprocal`, `test_superscalar_execution_basic`,
-  `test_superscalar_program_generation`.
+  light-mode v1 hash vectors. Passed, and why: `test_randomx_reciprocal` calls the function directly, not `new`;
+  `test_superscalar_program_generation` hashes the 5 public fields, not `reciprocal`;
+  `test_superscalar_execution_basic` runs an **empty** program (tests.rs:275-282), so it can never
+  see an executor bug — a pre-existing test-quality nit outside this diff, not new.
 - **MB, debug**, a mutation the debug_assert cannot see because the field is untouched: in
   `execute_superscalar`, `wrapping_mul(inst.reciprocal & !1)`. Same 12 failed / 3 passed, and every
   panic site is a test assertion in `tests.rs` (lines 312-533), none at the debug_assert.
@@ -121,7 +124,8 @@ separate `reciprocalCache`; a side table would avoid this if a later measurement
 before any wrong value were used. `prfm pldl1strm` matches upstream `rx_prefetch_nta` on aarch64
 (`intrin_portable.h:430-432`), placed exactly as `dataset.cpp:177-181`. `asm!` options
 `nostack, readonly, preserves_flags` are correct for PRFM. Non-aarch64 arm is `let _ = addr`.
-`cargo clippy --target x86_64-apple-darwin --all-targets -D warnings`: clean. Cross-clippy for
+`rtk proxy cargo clippy --target x86_64-apple-darwin --all-targets -- -D warnings`: exit 0 (re-run
+unpiped to capture clippy's own exit code). Cross-clippy for
 `x86_64-unknown-linux-gnu` could not run locally (`ring` build script needs a cross C toolchain) —
 **not verified**; the x86_64-apple-darwin run exercises the same `cfg(not(aarch64))` arm.
 
@@ -182,3 +186,6 @@ cannot see. Before merge: F3, F4 and F5 must be handled in the commit/PR/AUDIT t
 claim; acceptance criterion met or explicitly deferred; non-colliding task ID). F1 is recommended
 hardening (cheap: drop `derive(Default)` and reword the doc, or privatise the fields). F6 nit.
 main has moved since this review (TEST-04 #85, NET-13 #86); re-run the suite after merging it in.
+
+Primary checkout `/Users/stephen/code/github/miner-tim` checked: only an untracked `LIVE8H_20261005.log`,
+not written by this review. Nothing of mine landed there.

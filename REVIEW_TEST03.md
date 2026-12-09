@@ -30,3 +30,57 @@ Worktree path checked: `.claude/worktrees/test-03-native-isubr`.
 ## Findings
 
 (as found)
+
+### Baseline
+`rtk proxy cargo test --release --lib native_loop_diff_tests`: 5 passed, 0 failed,
+225 filtered out (195.75 s) on clean branch HEAD.
+
+### Break-tests (release, all 5 diff tests each time; each mutant's
+`git diff --stat src/` confirmed exactly one file changed, restored by `cp` from
+a scratchpad copy)
+
+- M1 (TEST-02's defect: `mov_imm64(X0, -(imm as u32 as i32))` + `add_reg`):
+  new test FAILED, 4 existing ok. r[3] native 13688477218183675697 vs
+  interpreter 13688477222478642993 — delta exactly 2^32. P1 confirmed.
+- M2 (different defect: imm zero-extended, `ibc.imm & 0xFFFF_FFFF`): new test
+  FAILED, 4 existing ok. Same wrong r[3] as M1 — both compute r - 2^31 instead
+  of r + 2^31 — so a distinct code defect but the same observable.
+- M3 (register-form ISUB_R operand swap, `sub_reg(dst, src, dst)` — not the
+  planted imm form): new test FAILED (r-file diverges broadly), 4 existing ok.
+  P2-adjacent but stronger than predicted: the new test is a whole-program
+  interpreter differential for seed 5 (255 seed-derived slots + the plant), so
+  it catches emitter defects in any instruction type seed 5 exercises, not only
+  ISUB_R-imm. All four BodyJit tests MISSED a register-form ISUB_R defect —
+  concrete evidence of the remaining gap (see F3).
+- M4 (native-loop-only scaffolding: `emit_iteration_post` spMix2 uses
+  read_reg2 twice): 3 existing (c1, matches_interpreter, full_program) + new
+  test FAILED; zero_iterations ok (runs no iteration — expected). P3 confirmed:
+  the refactored BodyJit arm still catches scaffolding defects, so the
+  existing tests' arm is still a genuinely different path from the native loop.
+- Restore verified: `diff -q` vs scratchpad originals and `git diff --quiet HEAD -- src` clean.
+
+### Refactor equivalence (read)
+`assert_paths_agree_with` now calls `assert_native_loop_matches(..,
+Reference::BodyJit)` → `Some(JitCompiler::new().expect("jit"))` →
+`ref_jit.as_mut()` = `Some(&mut jit)`, identical to the old
+`Some(&mut ref_jit)`. Body of the comparison is unchanged (diff shows only the
+ref_jit lines). All four existing callers unchanged. Equivalent.
+
+### Interpreter arm (read)
+`Reference::Interpreter` → jit `None` → `execute_vm_for_test(.., None, ..)` →
+`execute_vm` → `execute_vm_inner` with `use_native_loop=false`, so
+`native_loop_applies` is false and `jit_fn = None.map(..) = None` → the loop
+calls `execute_bytecode`. No JIT is constructed on that side. Empirical
+confirmation: M5 below.
+
+### Slot-255 reasoning
+CBRANCH target = `register_usage[creg]`, set from earlier indices only (< i),
+so every branch is backward; slot 255 has no instruction after it, so it runs
+exactly once per iteration, last, for every iteration count. Planting it
+changes no earlier slot's decode (register_usage only affects later slots).
+For iters=1, after slot 255 the tail XORs r with the same dataset item on both
+sides (read address from pre-mix ma), which preserves inequality — the iters=1
+case fails deterministically, independent of seed 5's other instructions (any
+r[3] value gives (r+2^31) != (r-2^31) mod 2^64). iters 2,3 add nothing
+load-bearing but cost little. Not fragile on seed choice. Observed delta
+exactly 2^32 (M1).

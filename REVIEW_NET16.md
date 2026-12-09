@@ -31,3 +31,67 @@ Handed off: Makefile hunk -> ci-reviewer (running concurrently). No jit/bench/wo
 | 7 | Concurrency | pending |
 
 ## Findings
+
+### F1 (Low; decision needed) — rig id is written to the debug log, and a test pins that
+`loggable_request` replaces only `params.pass`; `rigid` goes out verbatim in
+`Pool send:` at debug, and `the_logged_login_request_does_not_contain_the_password`
+asserts `logged["params"]["rigid"] == USER_RIG`, i.e. pins the rig id *into* the log.
+Issue #73 does not require rig-id redaction, but the lead's brief for this review
+states the rig id "must never reach ... any log". One of the two is wrong; record the
+decision (a rig id is a dashboard label, so logging it is defensible) or redact it
+too and flip the assertion.
+
+### F2 (Low) — the redacted debug line is not the line that was sent, and hides "x"
+`loggable_request` rebuilds the line by hand: it drops `"jsonrpc":"2.0"`, prints
+`method` with Rust `{:?}` (not JSON escaping; identical for "login"), and replaces
+`pass` with `<redacted>` even when it is the anonymous `"x"`. Consequences:
+(a) the `Pool send:` line for a login is no longer the bytes on the wire, which is
+what that line exists to show when diagnosing a pool rejecting a login (the #77 algo
+diagnosis relied on exactly that kind of line);
+(b) an operator cannot use the debug log to confirm that a donation login sent "x"
+rather than their password — the one property NET-16 adds is unobservable in the log.
+Suggest: keep `"x"` visible (redact only a non-default value), and redact by
+mutating `request.params` then `serde_json::to_string(&request)` so the rest stays
+byte-identical.
+
+### F3 (Low) — a misordered `--pass=…` becomes the wallet and is printed unredacted
+Positionals are fixed at `args[1]`/`args[2]`; nothing rejects a wallet beginning
+with `-`. `minertim pool --pass=s3cret 4wallet` logs in with
+`"login":"--pass=s3cret"` and pass "x". The redaction covers only `params.pass`, so
+the secret appears in `Pool send:` (debug), and a pool reply like
+`{"error":{"message":"Invalid address --pass=s3cret"}}` reaches stderr at the default
+level via `Failed to initialize: Login failed: Login error: {…}`. User error against
+a documented order, pre-existing parser, but the new secret flag raises the stakes.
+Cheap fix: refuse a pool/wallet positional starting with `-`.
+
+### F4 (Info) — a pool reply echoing the pass is logged/printed verbatim
+`send_request` logs `Pool recv:` (debug) unredacted; `login()` returns
+`Login error: {error}` and `Login response carried no session id: {result}` verbatim,
+which `main` prints at default level. If a pool echoes the pass (none known to), it
+reaches the terminal. Redacting an arbitrary pool reply would need substring
+replacement of the known secret; not recommended as a blocker, worth a sentence in
+the audit entry so it is a known limit rather than an unexamined one.
+
+### F5 (Info) — `--pass` on argv is visible in `ps` to other local users
+`--pass` is the Makefile `run` path's only route (Makefile hunk is ci-reviewer's);
+`MINERTIM_PASS` keeps it out of argv. Same as xmrig `-p`. Worth one README line,
+not a blocker.
+
+### Checked and clean (privacy surface)
+- `WorkerIdentity` has no `Debug`; `PoolConnection`/`Miner` derive nothing; no
+  startup line mentions pass/rig id; parse warnings print the flag/env name only
+  (`{label}`), never the value; no unknown-flag echo exists in the binary.
+- Submit/keepalive params never contain identity; their error strings carry
+  io/serde errors only.
+- Identity is decided from the *same* `wallet` string the login sends, inside the
+  same call (`login()`), so donation relogin, failed donation relogin -> reconnect
+  (self.wallet = donation addr -> anonymous), failed return relogin -> reconnect
+  (self.wallet = user -> identified), reconnect mid-donation and a keepalive-thread
+  reconnect racing rotation all resolve correctly: no TOCTOU between wallet choice
+  and identity choice. Poisoned `user_wallet` -> anonymous (fails safe).
+- User wallet equal to a donation address: donation slices then send the user's
+  identity under that address, which *is* the user's own wallet on the same pool.
+  Not a leak.
+- `set_worker_identity` takes `&mut self` before `Arc::new`; identity is immutable
+  once shared. No concurrency surface. (`Miner::set_worker_identity` after
+  `initialize` is a silent no-op; doc says so. Info.)

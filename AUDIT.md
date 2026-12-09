@@ -8439,3 +8439,67 @@ Recorded as the lead's results. The lead ran these and this entry did not re-run
 - The `upstream-researcher` agent did not run as an agent. Its procedure was followed by briefed Sonnet subagents, and the lead re-checked only the cited lines and the items listed above.
 - The survey covers the pinned commits only. Upstream changes after those pins are not covered.
 - The stale `CN=mining.pool` record in `mining.conf.example` is not corrected in this change. It is tracked under #64.
+
+### SEC-04 (2026-12-09): Several TLS certificate pins accepted for supportxmr's three certificates (#64)
+
+**Request / Goal**
+
+Issue #64. A single `--tls-fingerprint` pin cannot serve `pool.supportxmr.com`. Live on 2026-12-09 that name is DNS round-robin over three addresses (`15.235.234.220`, `.128`, `.199`), and each serves a different self-signed certificate (`O=go-crypto-pool`, `CN=:4444`, valid 2026-11-07 to 2027-11-07, ECDSA P-256; SHA-256 `AC:10:BF…B4:A3`, `D7:DB:F9…D7:FA`, `7A:E7:CA…97:F7`). With one pin, about two of three connections fail. The `CN=mining.pool` record (valid to 2126) in the earlier notes was stale. The change accepts a list of pins. **supportxmr also refuses logins that send `algo` as a string**, which is pre-existing on `main` and outside this diff; with all three pins MinerTim still cannot mine that pool. That is #77, fixed in NET-11, not in this change.
+
+**Behaviour changes**
+
+- `--tls-fingerprint`, `MINERTIM_TLS_FINGERPRINT` and `TLS_FINGERPRINT` accept a comma-separated list. `parse_cert_fingerprints` (`src/pool_connection.rs:99`) rejects empty input, and rejects an empty or malformed entry with a hard error naming its 1-based position.
+- `pub type CertPins = Vec<CertFingerprint>` (`src/pool_connection.rs:78`). `PinnedCertVerifier::verify_server_cert` (`src/pool_connection.rs:188`) accepts a leaf whose fingerprint matches **any** pin. An empty list matches nothing, so it fails closed.
+- Renames: `with_tls_fingerprint` became `with_tls_pins` (`src/pool_connection.rs:508`); the field `pinned_fingerprint` became `pinned`.
+- The mismatch error lists every pin. Its recipe reads every server behind the name (`dig`, then `openssl` against each address).
+- README, `mining.conf.example` and `--help` now list the three pins, state the geo-DNS caveat, state the one-year validity, and say that supportxmr also refuses logins without the #77 fix.
+
+**Files changed**
+
+From `git diff --stat origin/main...HEAD`, with `REVIEW_SEC04.md` excluded (it is the reviewer's ledger, removed before merge). Five files, 371 insertions, 87 deletions:
+
+- `src/pool_connection.rs` (268 lines changed)
+- `src/bin/minertim.rs` (85)
+- `README.md` (57)
+- `mining.conf.example` (44)
+- `src/miner.rs` (4)
+- `AUDIT.md` (this entry)
+- `tasks/SEC-04.md` (new)
+- `tasks/README.md` (one line)
+- `CLAUDE.md` (Current task paragraph)
+
+Commits on the branch: `54fc2ae` (accept several pins), `1016daa` (document them), `00d4d42` (lead, before review: fixes to the help text and the README that the implementer flagged as out of its plan), `23eaa21` (review round 1 fixes F2 to F6). Ledger: `9ea6d76`.
+
+**Verification Performed**
+
+Recorded by who ran each result. Nothing below was re-run by the author of this entry.
+
+- Implementer (`rust-implementer`, Sonnet, under PROC-11, given a fully specified plan): `make test` in debug, lib 211 and bin 22 passed; clippy clean. Hand break-tests, each killed by a test: accept-all, any-to-all, first pin only, empty list fails open, parser skips or drops entries, mismatch error lists the first pin only, binary parses only the first entry.
+- `./scripts/mutants.sh 'parse_cert_fingerprints|verify_server_cert|with_tls_pins|server_verifier' 'pool_connection::tls_tests::'`: 3 caught, 2 unviable, 0 missed. **The accept-all mutant is one of the two unviable ones** (`ServerCertVerified` has no `Default`), so cargo-mutants never tested it. Only the hand break-test covers accept-all.
+- After the review fixes, the lead ran `tls_tests`: 70 passed, 1 ignored (release). `bin`: 22 passed.
+- Lead, break-tests on the final tree: a first-pin-only mutation failed 2 tests. A prefix-compare mutation (`e[..4] == actual[..4]`) failed only the new `a_pin_differing_only_in_its_last_byte_is_rejected`; before fix F3 that mutation survived the whole suite.
+- Reviewer (Opus), observed: `make -n run TLS_FINGERPRINT=A,B,C` keeps the commas. A value with a space after a comma fails closed with `entry 2 is empty`. The reviewer ran this branch's binary against each of the three addresses and a raw `openssl` login, which is how F1 was found.
+- Lead, live on 2026-12-09: reproduced the F1 login rejection against `supportxmr` on :443 and :3333, and against five other pools. The five others accept `algo` as an array.
+
+**Review (Opus, pr-reviewer with model override, round 1): mergeable; 1 major outside the diff; 0 false positives.** Ledger `REVIEW_SEC04.md`, final commit `9ea6d76` (`git show 9ea6d76:REVIEW_SEC04.md`; the branch copy is removed before merge). Predictions were sealed before the review: an unquoted list in the Makefile, `CertPins` being non-empty only by convention, a "64 hex" test passing on library text, and mergeable. Only "mergeable" materialised. The reviewer checked the Makefile comma and spacing behaviour above and raised nothing on it.
+
+Findings:
+
+- **F1, MAJOR, outside the diff.** With all three pins MinerTim still could not mine supportxmr, because its new backend rejects a string `algo` at login (`cannot unmarshal string into Go struct field LoginRequest.algo of type []string`). Pre-existing on `main`. Filed as #77; fixed in NET-11.
+- F2: the mismatch error was singular and its recipe reached one server only. Fixed in `23eaa21`.
+- F3: the prefix-compare mutation survived the suite. A test gap, now covered by `a_pin_differing_only_in_its_last_byte_is_rejected`. Fixed in `23eaa21`.
+- F4: the `PinnedCertVerifier` doc comment still said self-signed pool certificates never rotate. `00d4d42` had already corrected the help text and README before review, but not this comment. Fixed in `23eaa21`.
+- F5: the `--help` example showed a single pin for supportxmr; "renew yearly" was over-claimed. Fixed. `Makefile:19` still carries `CN=mining.pool`; it is outside this diff and was left for a `ci-reviewer`-scoped change.
+- F6: the env-list test checked only the length of the list. Fixed in `23eaa21`.
+- Nits: not itemised in this entry.
+
+Missed: nothing known yet.
+
+**Not Established**
+
+- The geo-DNS claim (that the three addresses are served by location) rests on one vantage point.
+- Behaviour after login on supportxmr (jobs and share submission) is not established. It depends on #77, which this change does not fix.
+- The three addresses are the set observed on 2026-12-09. Nothing here says that set is complete, and how often the certificates rotate is not known.
+- CI has not run on this branch. CI runs only on pull requests, and none is open yet.
+- The accept-all break-test was done by hand; cargo-mutants never exercised that mutant.
+- `Makefile:19` still shows the stale `CN=mining.pool` record. The `mining.conf.example` record is not claimed corrected here.

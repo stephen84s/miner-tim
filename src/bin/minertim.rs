@@ -4,7 +4,7 @@ use std::thread;
 use std::time::Duration;
 
 use minertim::donate;
-use minertim::pool_connection::{parse_cert_fingerprint, CertFingerprint};
+use minertim::pool_connection::{parse_cert_fingerprints, CertPins};
 use minertim::miner::Miner;
 
 fn main() {
@@ -18,12 +18,13 @@ fn main() {
         eprintln!("MinerTim - Monero (XMR) CPU miner (pure Rust, rx/0 full mode)");
         eprintln!();
         eprintln!("Usage: {} <pool:port> <wallet> [threads] [--donate-level N] [--native-loop on|off]", args[0]);
-        eprintln!("       {:width$}  [--verify-shares on|off] [--tls-fingerprint <sha256-hex>]", "", width = args[0].len());
+        eprintln!("       {:width$}  [--verify-shares on|off] [--tls-fingerprint <sha256-hex>[,<sha256-hex>...]]", "", width = args[0].len());
         eprintln!();
         eprintln!("Examples:");
         eprintln!("  {} pool.supportxmr.com:443 4...address 4", args[0]);
         eprintln!("  {} pool.hashvault.pro:443 4...address --donate-level 1", args[0]);
-        eprintln!("  {} pool.supportxmr.com:443 4...address --tls-fingerprint a1b2...  # self-signed pool", args[0]);
+        eprintln!("  {} pool.hashvault.pro:443 4...address --tls-fingerprint a1b2...  # self-signed pool", args[0]);
+        eprintln!("  {} pool.supportxmr.com:443 4...address --tls-fingerprint a1b2...,c3d4...,e5f6...  # one pin per server", args[0]);
         eprintln!();
         eprintln!("Arguments:");
         eprintln!("  pool:port    Mining pool address with port (TLS auto-detected)");
@@ -36,17 +37,18 @@ fn main() {
         eprintln!("  --donate-level N  Percent of mining time donated (default: {}, min: {}).",
             donate::DEFAULT_DONATE_LEVEL, donate::MIN_DONATE_LEVEL);
         eprintln!("                    Split 50/50 between the MinerTim author and XMRig.");
-        eprintln!("  --tls-fingerprint <sha256-hex>");
+        eprintln!("  --tls-fingerprint <sha256-hex>[,<sha256-hex>...]");
         eprintln!("                    Pin the pool's TLS certificate by its SHA-256 fingerprint,");
         eprintln!("                    64 hex characters (colons optional). Also settable via");
         eprintln!("                    MINERTIM_TLS_FINGERPRINT.");
+        eprintln!("                    Several pins: comma-separated; a certificate matching any of them is accepted.");
         eprintln!();
         eprintln!("                    By DEFAULT, certificates are fully verified: trust chain,");
         eprintln!("                    hostname and expiry. Use a pin only for pools that cannot");
         eprintln!("                    satisfy that — several Monero pools ship a self-signed");
         eprintln!("                    certificate named CN=mining.pool or CN=mining.proxy, which");
         eprintln!("                    fails on both trust and hostname. A pin still authenticates:");
-        eprintln!("                    it accepts that one certificate and rejects a substitute.");
+        eprintln!("                    it accepts only the pinned certificates and rejects a substitute.");
         eprintln!();
         eprintln!("                    Read a pool's fingerprint with:");
         eprintln!("                      openssl s_client -connect <host>:<port> -servername <host> \\");
@@ -55,8 +57,9 @@ fn main() {
         eprintln!("                    Two caveats. You are trusting whatever you saw the first");
         eprintln!("                    time, so read it from a network you trust. And a pin breaks");
         eprintln!("                    when the pool renews — expected for Let's Encrypt pools,");
-        eprintln!("                    which rotate every ~90 days; self-signed pool certs");
-        eprintln!("                    typically never do.");
+        eprintln!("                    which rotate every ~90 days, and for some self-signed ones");
+        eprintln!("                    too (supportxmr's are valid one year). A pool behind several");
+        eprintln!("                    servers may need one pin per server.");
         eprintln!("  --native-loop on|off  Use the native-loop JIT (default: on). Also settable");
         eprintln!("                    via MINERTIM_NATIVE_LOOP=0/1. This is a fallback switch:");
         eprintln!("                    if shares start being rejected, turn it off and restart to");
@@ -309,14 +312,14 @@ fn parse_donate_level(args: &[String]) -> u8 {
     donate::clamp_level(level)
 }
 
-/// Parse `--tls-fingerprint <hex>`, falling back to `MINERTIM_TLS_FINGERPRINT`.
+/// Parse `--tls-fingerprint <hex>[,<hex>...]`, falling back to `MINERTIM_TLS_FINGERPRINT`.
 ///
 /// Returns `Err` on a malformed value rather than ignoring it. A pin is a
 /// security control the operator deliberately asked for: silently dropping an
 /// unparseable one would connect *without* the protection they believe they
 /// configured, which is the worst of both outcomes. An absent value is fine and
 /// means standard verification.
-fn parse_tls_fingerprint(args: &[String]) -> Result<Option<CertFingerprint>, String> {
+fn parse_tls_fingerprint(args: &[String]) -> Result<Option<CertPins>, String> {
     parse_tls_fingerprint_with(args, std::env::var("MINERTIM_TLS_FINGERPRINT").ok().as_deref())
 }
 
@@ -340,14 +343,15 @@ fn parse_tls_fingerprint(args: &[String]) -> Result<Option<CertFingerprint>, Str
 fn parse_tls_fingerprint_with(
     args: &[String],
     env_value: Option<&str>,
-) -> Result<Option<CertFingerprint>, String> {
-    let parse = |v: &str| -> Result<Option<CertFingerprint>, String> {
+) -> Result<Option<CertPins>, String> {
+    let parse = |v: &str| -> Result<Option<CertPins>, String> {
         if v.trim().is_empty() {
             return Ok(None);
         }
-        parse_cert_fingerprint(v.trim()).map(Some).ok_or_else(|| {
+        parse_cert_fingerprints(v.trim()).map(Some).map_err(|e| {
             format!(
-                "--tls-fingerprint: expected 64 hex characters (SHA-256), got {:?}.\n\
+                "--tls-fingerprint: {e}. Expected one or more comma-separated \
+                 64-hex-character SHA-256 fingerprints, got {:?}.\n\
                  Read a pool's fingerprint with:\n  \
                  openssl s_client -connect <host>:<port> -servername <host> </dev/null \\\n    \
                  2>/dev/null | openssl x509 -noout -fingerprint -sha256\n\
@@ -357,7 +361,7 @@ fn parse_tls_fingerprint_with(
         })
     };
 
-    let mut resolved: Option<CertFingerprint> = match env_value {
+    let mut resolved: Option<CertPins> = match env_value {
         Some(v) if v.trim().is_empty() => {
             eprintln!(
                 "WARNING: MINERTIM_TLS_FINGERPRINT is set but empty; ignoring it. \
@@ -623,6 +627,7 @@ fn format_duration(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minertim::pool_connection::parse_cert_fingerprint;
 
     // --- --tls-fingerprint -----------------------------------------------
     // This function was split from `parse_tls_fingerprint` "so the environment
@@ -645,20 +650,20 @@ mod tests {
     #[test]
     fn tls_fingerprint_env_is_used_when_no_flag_is_given() {
         let got = parse_tls_fingerprint_with(&argv(&[]), Some(FP)).unwrap();
-        assert_eq!(got, parse_cert_fingerprint(FP));
+        assert_eq!(got, Some(vec![parse_cert_fingerprint(FP).unwrap()]));
     }
 
     #[test]
     fn tls_fingerprint_flag_overrides_env_and_the_last_flag_wins() {
         let got = parse_tls_fingerprint_with(&argv(&["--tls-fingerprint", FP2]), Some(FP)).unwrap();
-        assert_eq!(got, parse_cert_fingerprint(FP2), "argv must win over the environment");
+        assert_eq!(got, Some(vec![parse_cert_fingerprint(FP2).unwrap()]), "argv must win over the environment");
 
         let got = parse_tls_fingerprint_with(
             &argv(&["--tls-fingerprint", FP, "--tls-fingerprint", FP2]),
             None,
         )
         .unwrap();
-        assert_eq!(got, parse_cert_fingerprint(FP2), "the last flag must win");
+        assert_eq!(got, Some(vec![parse_cert_fingerprint(FP2).unwrap()]), "the last flag must win");
     }
 
     /// R10-F2, the defect this repo has now hit twice: an empty value must
@@ -668,24 +673,24 @@ mod tests {
     fn an_empty_value_never_erases_a_pin() {
         let got =
             parse_tls_fingerprint_with(&argv(&["--tls-fingerprint", ""]), Some(FP)).unwrap();
-        assert_eq!(got, parse_cert_fingerprint(FP), "empty argv must not erase the env pin");
+        assert_eq!(got, Some(vec![parse_cert_fingerprint(FP).unwrap()]), "empty argv must not erase the env pin");
 
         let got = parse_tls_fingerprint_with(
             &argv(&["--tls-fingerprint", FP2, "--tls-fingerprint", ""]),
             None,
         )
         .unwrap();
-        assert_eq!(got, parse_cert_fingerprint(FP2), "empty argv must not erase an earlier flag");
+        assert_eq!(got, Some(vec![parse_cert_fingerprint(FP2).unwrap()]), "empty argv must not erase an earlier flag");
 
         let got = parse_tls_fingerprint_with(&argv(&["--tls-fingerprint="]), Some(FP)).unwrap();
-        assert_eq!(got, parse_cert_fingerprint(FP), "empty --flag= must not erase either");
+        assert_eq!(got, Some(vec![parse_cert_fingerprint(FP).unwrap()]), "empty --flag= must not erase either");
     }
 
     #[test]
     fn a_bare_flag_at_the_end_declines_rather_than_erasing() {
         let got =
             parse_tls_fingerprint_with(&argv(&["--tls-fingerprint"]), Some(FP)).unwrap();
-        assert_eq!(got, parse_cert_fingerprint(FP));
+        assert_eq!(got, Some(vec![parse_cert_fingerprint(FP).unwrap()]));
     }
 
     /// A bare flag must not swallow the argument after it when that argument is
@@ -709,7 +714,43 @@ mod tests {
     fn colons_and_case_survive_the_cli_path() {
         let spaced = FP.to_uppercase();
         let got = parse_tls_fingerprint_with(&argv(&["--tls-fingerprint", &spaced]), None).unwrap();
-        assert_eq!(got, parse_cert_fingerprint(FP));
+        assert_eq!(got, Some(vec![parse_cert_fingerprint(FP).unwrap()]));
+    }
+
+    #[test]
+    fn a_comma_separated_flag_yields_every_pin() {
+        let list = format!("{FP},{FP2}");
+        let got = parse_tls_fingerprint_with(&argv(&["--tls-fingerprint", &list]), None).unwrap();
+        assert_eq!(
+            got,
+            Some(vec![
+                parse_cert_fingerprint(FP).unwrap(),
+                parse_cert_fingerprint(FP2).unwrap(),
+            ]),
+            "both pins, in order"
+        );
+        // The environment variable takes the same list.
+        let got = parse_tls_fingerprint_with(&argv(&[]), Some(&list)).unwrap();
+        assert_eq!(
+            got,
+            Some(vec![
+                parse_cert_fingerprint(FP).unwrap(),
+                parse_cert_fingerprint(FP2).unwrap(),
+            ]),
+            "both pins from the environment, in order"
+        );
+    }
+
+    #[test]
+    fn a_malformed_second_pin_aborts() {
+        // Must abort, not silently connect pinned to the first entry alone.
+        let list = format!("{FP},{}", &FP2[..63]);
+        let e = parse_tls_fingerprint_with(&argv(&["--tls-fingerprint", &list]), None)
+            .expect_err("a malformed second pin must be an error");
+        assert!(e.contains("entry 2"), "should name the bad entry: {e}");
+        let e = parse_tls_fingerprint_with(&argv(&[]), Some(&list))
+            .expect_err("the same list from the environment must also be an error");
+        assert!(e.contains("entry 2"), "should name the bad entry: {e}");
     }
 
     use super::{parse_native_loop, parse_switch_with, parse_verify_shares, startup_state_line};

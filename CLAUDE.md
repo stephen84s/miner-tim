@@ -430,10 +430,11 @@
 
 ## Current task
 
-**RESEARCH-03 — Upstream survey of xmrig, RandomX/Monero and pool protocol;
-issues #64–#73 filed.** Completed. Survey only: no code changed, and the ten
-issues are open and unworked. Monero mainnet is still on hard-fork version 16,
-so RandomX v2 stays blocked. See [`tasks/RESEARCH-03.md`](tasks/RESEARCH-03.md).
+**SEC-04 — Several TLS certificate pins accepted for supportxmr (#64).**
+Completed on branch `sec-04-multipin`, not yet merged. `--tls-fingerprint` takes
+a comma-separated list, because `pool.supportxmr.com` is round-robin over three
+certificates. supportxmr still refuses logins that send `algo` as a string
+(#77), so it is not minable yet. See [`tasks/SEC-04.md`](tasks/SEC-04.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

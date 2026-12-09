@@ -61,3 +61,4 @@ Newest last.
 - **[DOC-05](DOC-05.md)** — Refresh README's "How fast is it" headline figures; delete stale committed log. *(Completed)*
 - **[CI-04](CI-04.md)** — Every pull request unblocked: `jit-macos` off retired `macos-14`; nine RustSec advisories cleared. *(Completed)*
 - **[RESEARCH-03](RESEARCH-03.md)** — Upstream survey of xmrig, RandomX/Monero and pool protocol; filed issues #64–#73, none yet worked. *(Completed)*
+- **[SEC-04](SEC-04.md)** — Several TLS certificate pins accepted for supportxmr's three certificates (#64). *(Completed)*

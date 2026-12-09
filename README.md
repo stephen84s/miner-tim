@@ -38,10 +38,13 @@ VERIFY_SHARES=           # blank = on
 TLS_FINGERPRINT=         # blank = verify the pool's certificate normally
 ```
 
-A note on that first line: `pool.supportxmr.com` presents a self-signed
-certificate, so it needs `TLS_FINGERPRINT` set — see
-[Connecting securely to a pool](#connecting-securely-to-a-pool). A pool with an
-ordinary certificate needs nothing extra.
+A note on that first line: `pool.supportxmr.com` presents self-signed
+certificates (three different ones, as of December 2026), so it needs
+`TLS_FINGERPRINT` set to all of them — see
+[Connecting securely to a pool](#connecting-securely-to-a-pool). The pins get
+you through TLS; logging in also needs a MinerTim that sends `algo` as a list,
+which supportxmr's new pool software insists on (fixed in #77; earlier builds
+are refused at login). A pool with an ordinary certificate needs nothing extra.
 
 You can override any of them on the command line:
 
@@ -66,17 +69,29 @@ or to someone sitting in the middle of the connection.
 
 Some pools cannot pass that check. A number of Monero pools have never replaced
 the certificate that came with their pool software: it is self-signed, and it is
-named `mining.pool` or `mining.proxy` rather than the pool's actual address. As
-of September 2026, `pool.supportxmr.com` and `gulf.moneroocean.stream` are both
-like this. Their certificates are issued for about a century, so they are not
-going to change.
+named `mining.proxy` (or similar) rather than the pool's actual address.
+`gulf.moneroocean.stream` is like this as of December 2026, with a certificate
+issued for about a century.
+
+`pool.supportxmr.com:443` is self-signed too, and harder: as of December 2026 the
+name spreads connections over three servers, each with a *different* certificate,
+valid for one year (to November 2027). The name also resolves by region, so you
+may see other servers than these:
+
+| Server | SHA-256 fingerprint |
+|---|---|
+| 15.235.234.220 | `AC:10:BF:64:B8:28:5B:1D:07:E1:B9:0C:5C:2A:9B:50:41:19:AC:AF:20:65:41:39:D0:0B:42:03:D3:0F:B4:A3` |
+| 15.235.234.128 | `D7:DB:F9:20:42:C9:74:73:D8:F2:21:5D:B7:4B:A5:72:97:E5:55:34:CB:6A:B9:6C:E5:46:1A:FB:61:B9:D7:FA` |
+| 15.235.234.199 | `7A:E7:CA:C0:19:91:08:82:E5:1F:7D:88:FA:0D:CD:8B:0B:60:E8:CF:7F:09:21:E9:DB:69:4F:12:32:EA:97:F7` |
 
 For those, you pin the certificate instead. You record the exact certificate you
-expect once, and from then on MinerTim accepts that one and nothing else:
+expect once, and from then on MinerTim accepts that one and nothing else. For a
+pool with several servers, list every server's fingerprint, comma-separated with
+no spaces; a certificate matching any of them is accepted:
 
 ```ini
 POOL=pool.supportxmr.com:443
-TLS_FINGERPRINT=<the 64 hex characters the command below prints for that pool>
+TLS_FINGERPRINT=<fingerprint 1>,<fingerprint 2>,<fingerprint 3>
 ```
 
 That long string is a fingerprint — a short ID calculated from the certificate
@@ -90,13 +105,24 @@ openssl s_client -connect pool.supportxmr.com:443 -servername pool.supportxmr.co
   </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
 ```
 
+For a pool behind several servers, that reaches only whichever one the name
+picked. Look up the addresses and read each one:
+
+```bash
+dig +short pool.supportxmr.com
+openssl s_client -connect <ip>:443 -servername pool.supportxmr.com \
+  </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+```
+
 It prints a line like `SHA256 Fingerprint=A1:B2:C3:...`. Copy **only the hex
 after the `=`** — the colons can stay, but the `SHA256 Fingerprint=` label is not
 part of the value.
 
-Read it for the pool you actually use. A fingerprint names **one specific
-certificate**, so a value copied from documentation belongs to a different pool
-and will fail — which is pinning working, but it wastes your time.
+Read it yourself, for the pool and servers you actually connect to. A
+fingerprint names **one specific certificate**. The supportxmr values above were
+correct on 2026-12-09, but they are only a cross-check: your region's DNS may
+send you to other servers, and the certificates expire in November 2027. A value
+that doesn't match is pinning working, not a bug.
 
 This is genuinely safer than turning checking off, which is what miners usually
 do here. Pinning still catches an impostor: whoever they are, their certificate
@@ -112,8 +138,9 @@ else.
 
 **A pin breaks when the pool changes its certificate.** Mining stops until you
 update the line, which is the system working — but it means you should expect it.
-Pools using free automated certificates renew every three months or so. The
-self-signed pool certificates described above effectively never change.
+Pools using free automated certificates renew every three months or so.
+Self-signed ones vary: moneroocean's is issued for about a century, while
+supportxmr's current certificates expire in November 2027.
 
 If a pool has a proper certificate, do not pin it. Leave `TLS_FINGERPRINT` blank
 and let the normal check do its job; that way a renewal is invisible to you.

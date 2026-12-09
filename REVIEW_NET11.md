@@ -176,7 +176,8 @@ Traced every reader and writer of `current_job` (`grep -n current_job src/pool_c
 - **Writers** are `login()` (L707), `reconnect()` (L1120), `relogin_as()` (L1188) and
   `handle_pool_message()` (clear L1247, install L1280). All run on the receiver thread
   (`receiver_loop` L958 is the only caller of the last three; `login` runs from them or from
-  `initialize` before the receiver is spawned). Single writer, so no lost update between the
+  `Miner::initialize`, which calls `connect`/`login`/`start_receiver` in that order at
+  miner.rs:193-195). Single writer, so no lost update between the
   clear and a following install.
 - **Reader** is only `get_work()`, called only by `miner.rs:630`. On `None` a worker sleeps 100 ms
   and re-polls (`miner.rs:630-635`); it keeps its cached `Arc<Job>` and VM. Nothing else
@@ -221,6 +222,16 @@ Copy at scratchpad, restored by `cp` after each; `git status` clean afterwards.
   after the clear). So the test also guards install-refusal at handler level, closing round-1 F4.
 - M3 drop `"rx/test"` from the alias list → `job_algo_is_checked_and_aliases_accepted` FAILS at L1803.
 Not covered (acceptable): the `error!` text; that `generation` is not bumped by the withdraw.
+Still untested from round-1 F4, and now more consequential (minor): the warn-suppression term
+`job_algo_unsupported(job_data).is_none() &&` in the malformed-job branch. Delete it and a
+foreign job logs the `error!` *and* "could not be parsed; keeping the previous job" — the
+second now false, because the job was just withdrawn. Asserting on logs is awkward here; a note
+is enough.
+
+### R2-8 — Nit: "keeping the previous job" can now be logged when there is none
+After a withdraw, a following *malformed* job logs "could not be parsed; keeping the previous
+job" while `current_job` is `None`. Same was already true after `reconnect()`/`relogin_as()`
+clear it, so not new in kind; wording like "keeping the current job, if any" would be exact.
 
 ### R2-5 — Minor (doc accuracy): AGENTS.md L159 was edited but still says `"pass":"android"`
 The line was rewritten to fix `agent` and `algo`, yet keeps `"pass":"android"`; `login()` sends
@@ -239,8 +250,9 @@ Pure formatting; the content is correct.
 
 ## Verification performed (round 2)
 - `rtk proxy cargo test` (debug, aarch64 macOS): lib 216 passed / 0 failed / 3 ignored; bin 22
-  passed; doctests 0 (none exist). Higher than round 1's 206+20 because the branch was rebased
-  onto a newer `origin/main` and this commit adds a test.
+  passed; doctests 0 (none exist). Reconciled by counting `#[test]` in `src/`: 237 on
+  `origin/main` e283e95 (SEC-04 #79 added tests since round 1's base 43548e9, which had 226),
+  plus 4 on this branch (3 round-1 + 1 in 7691f50) = 241 = 216 + 3 ignored + 22.
 - `cargo clippy --all-targets --locked -- -D warnings`: clean (aarch64 macOS only; CI's x86_64
   Linux lint not reproduced, and no PR exists so CI has not run).
 - Break-tests M1-M3 as in R2-4; working tree clean afterwards.
@@ -256,3 +268,6 @@ unaffected, re-pickup is sound, and the in-flight window is one hash. F2, F3 and
 and the F2 citation is accurate. The new handler test fails under both relevant mutations.
 Before merge: fix R2-5 (one-word doc fix) if convenient, and write the NET-11 AUDIT entry with
 both review rounds (round-1 F7). R2-6 and R2-7 are optional.
+
+Process note: commit trailers carry `Co-Authored-By` only; no session URL was supplied for the
+`Claude-Session:` trailer that `_shared-context.md` rule 7 asks for.

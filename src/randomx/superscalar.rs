@@ -13,17 +13,19 @@ const OPCODE_IMUL_RCP: u8 = SsType::IMUL_RCP as u8;
 /// those bytes, which is why `imm32` keeps the divisor rather than being
 /// rewritten to a cache index the way upstream's `initCache` does
 /// (tevador/RandomX `src/dataset.cpp:127-137`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SuperscalarInstruction {
-    pub opcode: u8,
-    pub dst: u8,
-    pub src: u8,
-    pub mod_: u8,
-    pub imm32: u32,
+    pub(crate) opcode: u8,
+    pub(crate) dst: u8,
+    pub(crate) src: u8,
+    pub(crate) mod_: u8,
+    pub(crate) imm32: u32,
     /// `randomx_reciprocal(imm32)` for an IMUL_RCP instruction, 0 otherwise.
-    /// Computed once, in `new`, so `execute_superscalar` does not repeat two
-    /// 64-bit divides for every IMUL_RCP of every one of the 34,078,720
-    /// dataset items (issue #68). Private so the only way to set it is `new`.
+    /// Computed once, in `new`, so `execute_superscalar` does not repeat the
+    /// divisions for every IMUL_RCP of every one of the 34,078,720 dataset
+    /// items (issue #68). Only `new` sets it. The struct deliberately has no
+    /// `Default`: a defaulted instruction edited into an IMUL_RCP would
+    /// multiply by 0. Do not change `opcode` or `imm32` after construction.
     reciprocal: u64,
 }
 

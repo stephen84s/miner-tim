@@ -145,3 +145,27 @@ fork-day behaviour.
 confirmed (#77 live on supportxmr; #67 against five upstream implementations). Before merge:
 F5 (doc that agents trust), F3 (orphaned comment), F2 (alias list vs. cited lines). F1 is a
 design decision the lead should make explicitly and record; F4 follows from it.
+
+---
+
+# Review: NET-11, round 2
+
+Reviewer tier: Opus 5.5 (pr-reviewer), cold. Branch `net-11-algo`, head 7691f50,
+merge-base = `origin/main` tip e283e95 after `git fetch` (up to date). Scope: the round-1 fix
+commit 7691f50 (F1 withdraw-on-foreign-algo, F2 aliases, F3 comment, F5 docs, new handler test).
+Diff touches `src/pool_connection.rs` and four docs only — nothing to hand off to jit-/ci-reviewer.
+No PR, so no CI evidence exists either way.
+
+## Coverage ledger (round 2)
+
+| # | Item | Status |
+|---|------|--------|
+| 1 | Correctness of change | in progress |
+| 2 | Silent failure | pending |
+| 3 | Safety switches | n/a (none touched) |
+| 4 | Tests / break-tests | pending |
+| 5 | Resource use | pending |
+| 6 | Docs / audit | pending |
+| 7 | Concurrency (current_job clear) | in progress |
+
+## Findings (round 2)

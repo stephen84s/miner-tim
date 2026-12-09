@@ -430,10 +430,10 @@
 
 ## Current task
 
-**TEST-04 — The #41 stale-share tests drain the pool to disconnect instead of waiting 200 ms (#76).**
-Completed. The failing test's "nothing else may reach the pool" check was a
-race against a login line the mock forwards late; it now waits for the channel
-to disconnect. Test-only. CI has not run. See [`tasks/TEST-04.md`](tasks/TEST-04.md).
+**NET-13 — Keep the pool's nonce byte 42 in NiceHash mode (#66).**
+Completed. Behind xmrig-proxy's nicehash mode the nonce write now leaves
+`blob[42]` to the pool, so shares are no longer rejected for byte 42. Non-NiceHash
+mode is unchanged. Not established: no live NiceHash pool was probed, and CI has not run. See [`tasks/NET-13.md`](tasks/NET-13.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

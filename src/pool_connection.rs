@@ -247,6 +247,28 @@ pub struct Job {
     /// A share hashed against it is refused unsent if the connection has
     /// been replaced since (#41).
     pub generation: u64,
+    /// Nicehash nonce mode (NET-13, #66): the pool owns blob byte 42, so only
+    /// the low 24 bits (`blob[39..42]`) may vary. See `is_nicehash_job`.
+    pub nicehash: bool,
+}
+
+/// Whether a job is in nicehash nonce mode: the login reply advertised the
+/// `nicehash` extension, OR the blob's 4 nonce bytes (`blob[39..43]`) are not
+/// all zero (xmrig Job.cpp:81-83, Client.cpp:787-788). A blob too short to
+/// hold a nonce is never nicehash by the blob rule; the worker rejects it.
+pub fn is_nicehash_job(blob: &[u8], extension_offered: bool) -> bool {
+    extension_offered
+        || blob
+            .get(39..43)
+            .is_some_and(|nonce| nonce.iter().any(|&b| b != 0))
+}
+
+/// Whether the login `result` object listed `"nicehash"` in `extensions`.
+fn login_offers_nicehash(result: &Value) -> bool {
+    result
+        .get("extensions")
+        .and_then(|e| e.as_array())
+        .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("nicehash")))
 }
 
 #[derive(Serialize)]
@@ -452,6 +474,13 @@ pub struct PoolConnection {
     /// "Not connected" before the generation check runs, so a bump there
     /// could never change a verdict.
     generation: AtomicU64,
+    /// The login reply's `extensions` contained "nicehash". Reset at the start
+    /// of every `login()` (login, reconnect and `relogin_as` all go through
+    /// it) and OR'd into each job's `nicehash` flag by `parse_job` (#66).
+    nicehash_ext: AtomicBool,
+    /// Whether the nicehash mode line has been logged for this connection;
+    /// reset with `nicehash_ext` so it prints once per login, not per job.
+    nicehash_logged: AtomicBool,
     address: Mutex<String>,
     /// The wallet currently logged in with — may be the user's or, during a
     /// donation slice, the author's or XMRig's address.
@@ -575,6 +604,8 @@ impl PoolConnection {
             connected: AtomicBool::new(false),
             request_id: AtomicU64::new(1),
             generation: AtomicU64::new(0),
+            nicehash_ext: AtomicBool::new(false),
+            nicehash_logged: AtomicBool::new(false),
             address: Mutex::new(String::new()),
             wallet: Mutex::new(String::new()),
             user_wallet: Mutex::new(String::new()),
@@ -704,6 +735,11 @@ impl PoolConnection {
             "algo": ["rx/0"]
         });
 
+        // A new login is a new session: the previous one's extensions say
+        // nothing about this one's (#66).
+        self.nicehash_ext.store(false, Ordering::SeqCst);
+        self.nicehash_logged.store(false, Ordering::SeqCst);
+
         let response = self.send_request("login", params)?;
 
         // GitHub #37 review (PR #42, F1): check `error` before `result`.
@@ -741,8 +777,10 @@ impl PoolConnection {
                 ));
             }
             log::info!("Login successful, session id: {}", id);
+            self.nicehash_ext
+                .store(login_offers_nicehash(result), Ordering::SeqCst);
             if let Some(job_data) = result.get("job")
-                && let Some(job) = parse_job(job_data, self.generation.load(Ordering::SeqCst))
+                && let Some(job) = self.parse_job_here(job_data)
             {
                 let diff = target_to_difficulty(&job.target);
                 log::info!(
@@ -751,6 +789,7 @@ impl PoolConnection {
                     diff,
                     hex_encode(&job.target),
                 );
+                self.log_nicehash_once(&job);
                 if let Ok(mut current) = self.current_job.lock() {
                     *current = Some(Arc::new(job));
                 }
@@ -1158,6 +1197,24 @@ impl PoolConnection {
         }
     }
 
+    /// `parse_job` stamped with this connection's generation and extensions.
+    fn parse_job_here(&self, data: &Value) -> Option<Job> {
+        parse_job(
+            data,
+            self.generation.load(Ordering::SeqCst),
+            self.nicehash_ext.load(Ordering::SeqCst),
+        )
+    }
+
+    /// Log nicehash mode once per login, on the first job that is in it.
+    fn log_nicehash_once(&self, job: &Job) {
+        if job.nicehash && !self.nicehash_logged.swap(true, Ordering::SeqCst) {
+            log::info!(
+                "Nicehash nonce mode: pool owns nonce byte 42, mining the low 24 bits only"
+            );
+        }
+    }
+
     /// Tear down the current stream and retry connect + login until it
     /// succeeds. Returns false if we don't have enough info to reconnect.
     fn reconnect(&self) -> bool {
@@ -1303,7 +1360,7 @@ impl PoolConnection {
         // fault from the share-reject side. Log it once per occurrence.
         if let Some(job_data) = job_params
             && job_algo_unsupported(job_data).is_none()
-            && parse_job(job_data, self.generation.load(Ordering::SeqCst)).is_none()
+            && self.parse_job_here(job_data).is_none()
         {
             log::warn!(
                 "Pool sent a job that could not be parsed; keeping the previous job. \
@@ -1315,7 +1372,7 @@ impl PoolConnection {
         }
 
         if let Some(job_data) = job_params
-            && let Some(job) = parse_job(job_data, self.generation.load(Ordering::SeqCst))
+            && let Some(job) = self.parse_job_here(job_data)
         {
             let diff = target_to_difficulty(&job.target);
             log::info!(
@@ -1324,6 +1381,7 @@ impl PoolConnection {
                 diff,
                 hex_encode(&job.target),
             );
+            self.log_nicehash_once(&job);
             if let Ok(mut current) = self.current_job.lock() {
                 *current = Some(Arc::new(job));
             }
@@ -1704,7 +1762,7 @@ fn job_algo_unsupported(data: &Value) -> Option<String> {
 
 /// `generation` is mandatory, not defaulted: a forgotten stamp must be a
 /// compile error, not a value that silently refuses every share (#41).
-fn parse_job(data: &Value, generation: u64) -> Option<Job> {
+fn parse_job(data: &Value, generation: u64, nicehash_ext: bool) -> Option<Job> {
     if job_algo_unsupported(data).is_some() {
         return None;
     }
@@ -1717,12 +1775,14 @@ fn parse_job(data: &Value, generation: u64) -> Option<Job> {
     let target = hex_decode(target_hex)?;
     let seed_hash = hex_decode(seed_hash_hex)?;
 
+    let nicehash = is_nicehash_job(&blob, nicehash_ext);
     Some(Job {
         blob,
         target,
         job_id,
         seed_hash,
         generation,
+        nicehash,
     })
 }
 
@@ -1790,7 +1850,7 @@ mod tls_tests {
             "blob": "0f0f", "target": "ffffffff",
             "job_id": "j1", "seed_hash": "abcd",
         });
-        assert!(parse_job(&good, 0).is_some(), "the control case must parse");
+        assert!(parse_job(&good, 0, false).is_some(), "the control case must parse");
 
         for field in ["blob", "target", "seed_hash"] {
             // Even length, so it reaches the slicer: this is the panic case.
@@ -1802,7 +1862,7 @@ mod tls_tests {
                 "fixture must be even-length or it only tests the length check"
             );
             assert!(
-                parse_job(&hostile, 0).is_none(),
+                parse_job(&hostile, 0, false).is_none(),
                 "a non-ASCII {field} must be declined, not panic"
             );
 
@@ -1811,13 +1871,13 @@ mod tls_tests {
             let mut signed = good.clone();
             signed[field] = serde_json::json!("+f+f");
             assert!(
-                parse_job(&signed, 0).is_none(),
+                parse_job(&signed, 0, false).is_none(),
                 "a signed {field} is not hex and must be declined"
             );
 
             let mut odd = good.clone();
             odd[field] = serde_json::json!("abc");
-            assert!(parse_job(&odd, 0).is_none(), "an odd-length {field} must be declined");
+            assert!(parse_job(&odd, 0, false).is_none(), "an odd-length {field} must be declined");
         }
     }
 
@@ -1831,7 +1891,7 @@ mod tls_tests {
             "blob": "0f0f", "target": "ffffffff",
             "job_id": "j1", "seed_hash": "abcd",
         });
-        assert!(parse_job(&good, 0).is_some(), "absent algo must parse");
+        assert!(parse_job(&good, 0, false).is_some(), "absent algo must parse");
         assert!(job_algo_unsupported(&good).is_none());
 
         let accepted = [
@@ -1847,7 +1907,7 @@ mod tls_tests {
         for algo in accepted {
             let mut job = good.clone();
             job["algo"] = algo.clone();
-            assert!(parse_job(&job, 0).is_some(), "algo {algo} must be accepted as rx/0");
+            assert!(parse_job(&job, 0, false).is_some(), "algo {algo} must be accepted as rx/0");
         }
 
         let refused = [
@@ -1861,7 +1921,7 @@ mod tls_tests {
         for algo in refused {
             let mut job = good.clone();
             job["algo"] = algo.clone();
-            assert!(parse_job(&job, 0).is_none(), "#67: a job with algo {algo} must be declined");
+            assert!(parse_job(&job, 0, false).is_none(), "#67: a job with algo {algo} must be declined");
             assert!(
                 job_algo_unsupported(&job).is_some(),
                 "#67: algo {algo} must be reported unsupported"
@@ -3163,6 +3223,27 @@ mod tls_tests {
         );
     }
 
+    /// NET-13 F1: the negotiated `nicehash` extension must reach the Job that
+    /// `handle_pool_message` installs. A job with an all-zero nonce field is
+    /// nicehash only because of the extension. Drives the real install site.
+    #[test]
+    fn handle_pool_message_stamps_nicehash_from_the_negotiated_extension() {
+        let msg = format!(
+            r#"{{"jsonrpc":"2.0","method":"job","params":{{"blob":"{}","job_id":"j1","target":"ffffffff","seed_hash":"00"}}}}"#,
+            "00".repeat(76)
+        );
+        for (ext, expect) in [(true, true), (false, false)] {
+            let conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+            conn.nicehash_ext.store(ext, Ordering::SeqCst);
+            conn.handle_pool_message(&msg);
+            let job = conn.get_work().expect("the job must be installed");
+            assert_eq!(
+                job.nicehash, expect,
+                "zero-nonce job with nicehash_ext={ext} must have nicehash={expect}"
+            );
+        }
+    }
+
     // --- GitHub #17: pair share responses by JSON-RPC id -------------------
 
     fn pending_share(job_id: &str, nonce: &str) -> PendingShare {
@@ -4381,6 +4462,128 @@ mod tls_tests {
              mistaken for a rejection: {result:?}"
         );
         assert_eq!(*conn.session_id.lock().unwrap(), "sess3");
+
+        let _ = server.join();
+    }
+
+    fn nonce_blob(nonce: [u8; 4]) -> Vec<u8> {
+        let mut b = vec![0x11u8; 76];
+        b[39..43].copy_from_slice(&nonce);
+        b
+    }
+
+    /// #66: nicehash is detected from the blob nonce field alone, from the
+    /// `extensions` flag alone, and is off with neither. Each non-zero byte
+    /// position of the nonce field counts, including byte 42.
+    #[test]
+    fn nicehash_detection_from_each_trigger_separately() {
+        assert!(!is_nicehash_job(&nonce_blob([0; 4]), false), "neither trigger");
+        assert!(is_nicehash_job(&nonce_blob([0; 4]), true), "extensions only");
+        for pos in 0..4 {
+            let mut n = [0u8; 4];
+            n[pos] = 1;
+            assert!(is_nicehash_job(&nonce_blob(n), false), "nonce byte {pos} only");
+        }
+        // Bytes outside the nonce field do not trigger it.
+        assert!(!is_nicehash_job(&nonce_blob([0; 4]), false));
+        let mut b = nonce_blob([0; 4]);
+        b[38] = 1;
+        b[43] = 1;
+        assert!(!is_nicehash_job(&b, false), "neighbours of the nonce field");
+        // A blob too short to hold the nonce is not nicehash by the blob rule.
+        assert!(!is_nicehash_job(&[1u8; 40], false));
+    }
+
+    /// `parse_job` carries the flag onto the Job from both triggers.
+    #[test]
+    fn parse_job_sets_nicehash_from_blob_and_extension() {
+        let mk = |nonce: [u8; 4]| {
+            serde_json::json!({
+                "blob": hex_encode(&nonce_blob(nonce)),
+                "target": "ffffffff",
+                "job_id": "j",
+                "seed_hash": hex_encode(&[0u8; 32]),
+            })
+        };
+        assert!(!parse_job(&mk([0; 4]), 0, false).unwrap().nicehash);
+        assert!(parse_job(&mk([0; 4]), 0, true).unwrap().nicehash);
+        assert!(parse_job(&mk([0, 0, 0, 9]), 0, false).unwrap().nicehash);
+    }
+
+    #[test]
+    fn nicehash_login_extensions_parsing() {
+        let r = |v: Value| login_offers_nicehash(&v);
+        assert!(r(serde_json::json!({"extensions": ["algo", "nicehash"]})));
+        assert!(!r(serde_json::json!({"extensions": ["algo"]})));
+        assert!(!r(serde_json::json!({"extensions": "nicehash"})));
+        assert!(!r(serde_json::json!({})));
+    }
+
+    /// #66: the extensions flag belongs to one login. A second login whose
+    /// reply lacks the extension must clear it, and the job it installs must
+    /// not be nicehash.
+    #[test]
+    fn nicehash_extension_flag_resets_on_a_new_login() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = thread::spawn(move || {
+            let mut held = Vec::new();
+            for (n, incoming) in listener.incoming().enumerate() {
+                let mut sock = match incoming {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                if n >= 1 {
+                    let mut reader = BufReader::new(sock.try_clone().unwrap());
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("a login request line");
+                    let ext = if n == 1 { r#""extensions":["nicehash"],"# } else { "" };
+                    // Connection 3 refuses the login: the flag must still be
+                    // clear afterwards, which only the start-of-login reset
+                    // guarantees (a success overwrites it anyway).
+                    if n == 3 {
+                        let _ = sock.write_all(
+                            b"{\"id\":1,\"jsonrpc\":\"2.0\",\"error\":{\"code\":-1,\"message\":\"no\"},\"result\":null}\n",
+                        );
+                        let _ = sock.flush();
+                        held.push(sock);
+                        thread::sleep(Duration::from_secs(1));
+                        return;
+                    }
+                    let reply = format!(
+                        "{{\"id\":1,\"jsonrpc\":\"2.0\",\"error\":null,\"result\":\
+                         {{\"id\":\"s{n}\",{ext}\"job\":{{\"blob\":\"00\",\"job_id\":\"j{n}\",\
+                         \"seed_hash\":\"00\",\"target\":\"ffffffff\"}},\"status\":\"OK\"}}}}\n"
+                    );
+                    let _ = sock.write_all(reply.as_bytes());
+                    let _ = sock.flush();
+                }
+                held.push(sock);
+            }
+        });
+
+        let conn = Arc::new(PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL));
+        conn.connect(&addr).expect("connect (accept 0)");
+
+        conn.relogin_as("4test").expect("first login");
+        assert!(conn.nicehash_ext.load(Ordering::SeqCst), "extension seen");
+        assert!(conn.get_work().unwrap().nicehash, "job inherits the extension");
+
+        conn.relogin_as("4test").expect("second login");
+        assert!(!conn.nicehash_ext.load(Ordering::SeqCst), "flag must reset");
+        assert!(!conn.get_work().unwrap().nicehash, "job must not inherit it");
+
+        // Re-arm, then a refused login must leave the flag clear.
+        conn.nicehash_ext.store(true, Ordering::SeqCst);
+        assert!(conn.relogin_as("4test").is_err(), "third login is refused");
+        assert!(
+            !conn.nicehash_ext.load(Ordering::SeqCst),
+            "a login that never reads an extensions list must not keep the old flag"
+        );
 
         let _ = server.join();
     }

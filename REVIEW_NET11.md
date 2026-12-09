@@ -10,17 +10,24 @@ No PR exists, so CI has not run; nothing here rests on CI.
 
 | # | Item | Status |
 |---|------|--------|
-| 1 | Correctness of change | done — F1, F2, F5 |
+| 1 | Correctness of change | done — F1, F2, F8 |
 | 2 | Silent failure | done — refusals are loud (error!/Err); F1 is the behavioural gap |
 | 3 | Safety switches | n/a — no switch touched; the refusal fails closed (no job/no login), the correct direction |
-| 4 | Tests (break-tests) | done — F4; mutants + 2 manual mutations below |
+| 4 | Tests (break-tests) | done — F4; mutants + 2 manual mutations; full suite + clippy green |
 | 5 | Resource use | done — nothing allocated |
 | 6 | Docs / audit | done — F3, F5, F6, F7 |
 | 7 | Concurrency | done — no new shared state; refused job does not touch generation or current_job |
 
 ## Verification performed
 
-- `rtk proxy cargo test --lib -- tls_tests`: 64 passed, 1 ignored (includes all 3 new tests).
+- `rtk proxy cargo test --lib -- tls_tests`: 64 passed, 1 ignored (includes all 3 new tests;
+  the ignored one is the #44 diagnostic `control_a_chatty_receiver_lets_a_submit_through`, not a
+  live login test).
+- Full `rtk proxy cargo test` (debug): lib 206 passed / 0 failed / 3 ignored; bin 20 passed —
+  matches the implementer's "206+20".
+- CI lint command `cargo clippy --all-targets --locked -- -D warnings`: clean (aarch64 macOS;
+  CI runs it on x86_64 Linux, not reproduced here). `cargo fmt --check` is not a gate and the
+  whole tree is already drifted, so not assessed.
 - Live probe (one raw login per form, no mining), pool.supportxmr.com:3333 plain:
   string `algo` -> `invalid login params: json: cannot unmarshal string into Go struct
   field LoginRequest.algo of type []string`; array `["rx/0"]` -> job with `algo:"rx/0"`.
@@ -34,9 +41,11 @@ No PR exists, so CI has not run; nothing here rests on CI.
   `a_login_offering_a_non_rx0_job_fails` (panic at 4018, "must fail"). Restored from a copy; tree clean.
 - Upstream job `algo` spellings for Monero (sources fetched 2026-12-09):
   P2Pool `stratum_server.cpp` L350/L954 `"algo":"rx/0"`; MoneroOcean nodejs-pool
-  `coins/xmr.js` L9 `algo: "rx/0"`; xmrig-proxy `Miner.cpp` L131/L183 `job.algorithm().name()`
-  (= "rx/0") or a forwarded string; Snipa nodejs-pool and jtgrassie/monero-pool send no `algo`
-  (accepted as absent); dvandal cryptonote-nodejs-pool L531-532 sends operator-configured
+  `coins/xmr.js` L9 `algo: "rx/0"` is a coin config value, not the job builder — the live job
+  `algo` "rx/0" rests on the lead's MoneroOcean probe; xmrig-proxy `Miner.cpp` L131/L183
+  `job.algorithm().name()` (= "rx/0") or a forwarded string; Snipa nodejs-pool (`pool.js`
+  `getJob` L478-542, which builds the job object; `coins/xmr.js` has no `algo` either) and
+  jtgrassie/monero-pool (`pool.c`, no `algo` string at all) send no `algo` (accepted as absent); dvandal cryptonote-nodejs-pool L531-532 sends operator-configured
   `config.includeAlgo` verbatim (free-form — but xmrig would refuse a non-alias too, see F2).
   No real rx/0 job spelling found that the new check refuses.
 
@@ -108,6 +117,15 @@ would be tidier; not required.
 note at L8391, whose `pool_connection.rs:1556-1573` line cite is now stale but is a merged entry
 — leave it). The entry should record this review round (tier, findings, false positives) and
 the PR has no prior written prediction of expected review findings.
+
+### F8 — Info (follow-up, not a defect in this diff): absent `algo` = rx/0 is the residual wrong-hash path after the RandomX v2 fork
+`job_algo_unsupported` treats an absent `algo` as rx/0. Snipa nodejs-pool and monero-pool never
+send `algo`; after the v2 fork such a pool would serve rx/2 blobs with no `algo`, and MinerTim
+would mine them as rx/0 — every share wrong, and the share verifier cannot see it (both paths
+are rx/0). #67's guard cannot close this. xmrig does: with no `algo` it derives the algorithm
+from the coin and the blob's major version (Client.cpp L391-396). Track with PLAN_RANDOMX_V2
+(e.g. refuse an absent-`algo` job whose blob major version is v17+). Pairs with F1: both are
+fork-day behaviour.
 
 ## Attack questions from the brief — answers
 

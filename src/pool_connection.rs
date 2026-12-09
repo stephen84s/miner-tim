@@ -1197,8 +1197,6 @@ impl PoolConnection {
         }
     }
 
-    /// Tear down the current stream and retry connect + login until it
-    /// succeeds. Returns false if we don't have enough info to reconnect.
     /// `parse_job` stamped with this connection's generation and extensions.
     fn parse_job_here(&self, data: &Value) -> Option<Job> {
         parse_job(
@@ -1217,6 +1215,8 @@ impl PoolConnection {
         }
     }
 
+    /// Tear down the current stream and retry connect + login until it
+    /// succeeds. Returns false if we don't have enough info to reconnect.
     fn reconnect(&self) -> bool {
         self.connected.store(false, Ordering::SeqCst);
         // Clear the job so workers idle (get_work() -> None) instead of mining and

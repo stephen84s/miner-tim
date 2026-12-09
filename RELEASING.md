@@ -56,7 +56,7 @@ gh auth status             # should show "Logged in to github.com as <you>"
 2. **Verify** on your Mac:
 
    ```bash
-   make verify-jit    # the aarch64 JIT gate: 92 tests, debug AND release
+   make verify-jit    # the aarch64 JIT gate: 94 tests, debug AND release
    make test          # the rest of the suite
    make audit         # dependency advisories
    cargo clippy --all-targets -- -D warnings

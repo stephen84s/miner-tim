@@ -430,12 +430,10 @@
 
 ## Current task
 
-**NET-11 — Login sends `algo` as an array (#77); jobs for another algorithm refused (#67).**
-Completed. The login sends
-`"algo": ["rx/0"]`, which supportxmr requires, and a job for any other
-algorithm is refused. With SEC-04's pins, a live run logged in to supportxmr:443 and
-received a job on all six connects; share acceptance there is not yet shown. See
-[`tasks/NET-11.md`](tasks/NET-11.md).
+**TEST-02 — ISUB_R with imm32 = 0x80000000 (upstream RandomX#326) is pinned on
+both arms and in the gate (#71).** Completed. Test-only: no non-test line in
+`src/` changed, and the gate now asserts 94 tests. Verified on Darwin arm64;
+`jit-linux-arm` has not run on this branch. See [`tasks/TEST-02.md`](tasks/TEST-02.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

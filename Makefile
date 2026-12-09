@@ -24,6 +24,15 @@ TLS_FINGERPRINT ?=
 # them with $(value), which keeps a literal "$" from being expanded by make.
 PASS ?=
 RIG_ID ?=
+# PASS and RIG_ID are generic names: ignore ones inherited from the shell, or an
+# unrelated exported PASS would be sent to the pool as the login password.
+# Set them in mining.conf or on the make command line.
+ifeq ($(origin PASS),environment)
+PASS :=
+endif
+ifeq ($(origin RIG_ID),environment)
+RIG_ID :=
+endif
 shell-quote = '$(subst ','\'',$(value $(1)))'
 
 VERSION   := $(shell grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')

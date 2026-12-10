@@ -635,6 +635,15 @@ fn job_is_on_seed(current: Option<&Job>, seed_hash: &[u8]) -> bool {
     current.is_some_and(|job| job.seed_hash == seed_hash)
 }
 
+/// Whether the worker must (re)build its VM before hashing this job.
+///
+/// `vm_is_none` is load-bearing (issue #90): a refused stale rotation leaves
+/// no VM while `current_key` still names the old seed, so if the pool flips
+/// back to that seed the seeds compare equal and only this clause rebuilds.
+fn needs_rotation(job_seed: &[u8], current_key: &[u8], vm_is_none: bool) -> bool {
+    job_seed != current_key || vm_is_none
+}
+
 #[allow(clippy::too_many_arguments)]
 fn worker_loop(
     thread_id: u32,
@@ -696,7 +705,7 @@ fn worker_loop(
         }
 
         // Reinitialize VM if the seed hash changed
-        if job.seed_hash != current_key || vm.is_none() {
+        if needs_rotation(&job.seed_hash, &current_key, vm.is_none()) {
             // `None`: the pool moved off this job's seed while we waited for
             // the cache (issue #90). `vm` is now `None` and `current_key` is
             // left alone, so the next iteration re-reads the job and rotates
@@ -1062,8 +1071,8 @@ fn get_or_generate_dataset<T>(
 
     if !is_current(seed_hash) {
         log::info!(
-            "Worker {}: the pool has moved off the seed this job needs; not \
-             building it, re-reading the job (issue #90).",
+            "Worker {}: the seed this job needs is no longer the current job's \
+             (it changed, or there is no job); not building it (issue #90).",
             thread_id,
         );
         return None;
@@ -1718,6 +1727,15 @@ mod rotation_tests {
     /// Before the fix this built 4 times (A, B, A again, B again), and W2/W3
     /// ended on a second copy of B, two B datasets resident until the next
     /// seed (about 2.8 days).
+    /// The flip-back after a refused rotation: the seeds match again but there
+    /// is no VM, and the worker must still rotate.
+    #[test]
+    fn a_worker_without_a_vm_rotates_even_on_its_current_seed() {
+        assert!(needs_rotation(SEED_A, SEED_A, true));
+        assert!(needs_rotation(SEED_B, SEED_A, false));
+        assert!(!needs_rotation(SEED_A, SEED_A, false));
+    }
+
     #[test]
     fn a_stale_request_neither_evicts_nor_builds() {
         let cache: Mutex<Option<DatasetCache<Vec<u8>>>> = Mutex::new(None);

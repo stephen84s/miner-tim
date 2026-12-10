@@ -186,12 +186,24 @@ Implementer's 3/3 / 3/3 reproduced. Root cause and fix confirmed.
 `cargo test`: lib **237 passed, 0 failed, 3 ignored (240 total)**; bin 22
 passed; a third target 0 passed/0 total (no tests in it, not a filter).
 `cargo clippy --all-targets -- -D warnings`: clean.
-Integration test targets did not print result lines in my grep; not checked
-further, they are untouched by this diff.
+The third `0 passed` target is the lib doctests: `tests/` holds only
+`fixtures/`, no integration-test files (`cargo test --no-run` lists two
+executables, lib and bin). Not a broken filter.
 
 ## Verdict
 
-**Mergeable after docs, no code blockers.** No blocker, no major.
+**Code passes, not mergeable yet.** No blocker, no major. The fix itself
+needs no code change. Gating merge: M1 (doc-comment reword in `src/`, needs
+a branch commit) and M3 (NET-15 AUDIT.md entry + task file, including M4).
+M2 and the nits do not block.
+- M4 (minor, audit accuracy): NET-07's entry on origin/main records the
+  `std::sync::Mutex` shim break-test as needing no call-site change and
+  failing T2 on the handoff assertion ("T2 is the reliable regression
+  gate"). B5 shows both are now stale: the recorded shim does not compile
+  without a `raw()`, and with one it fails "never parked" after 10 s. The
+  NET-15 entry must append that correction (NET-07 is on main: append, not
+  edit in place), and name the barging parking_lot_core lock as the
+  break-test that now reaches the handoff assertion.
 - M1 (minor): reword "no remaining timing dependency" (drops NET-07 F6
   caveat; also the 10 s deadline).
 - M2 (minor, pre-existing, optional follow-up): ~l.3640 registration test's

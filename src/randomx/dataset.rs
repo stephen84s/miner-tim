@@ -192,8 +192,8 @@ impl RandomXDataset {
     /// dataset that is merely *distinguishable* from the real one.
     ///
     /// This is NOT a RandomX dataset and no hash computed against it is a
-    /// RandomX hash. Its only consumer is `ShareVerifier`'s seed-rotation test,
-    /// whose subject is the verifier's state machine — does a rotation drop the
+    /// RandomX hash. Its consumers are the dataset-rotation tests in `miner.rs`.
+    /// For `ShareVerifier`'s seed-rotation test, whose subject is the verifier's state machine — does a rotation drop the
     /// cached VM and adopt the new `Arc` — and not dataset correctness. That
     /// test still hashes both sides against the same dataset and still asserts
     /// the pre- and post-rotation hashes differ, so a dataset that failed to be

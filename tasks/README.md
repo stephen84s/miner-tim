@@ -70,3 +70,5 @@ Newest last.
 - **[PERF-03](PERF-03.md)** — Precompute the IMUL_RCP reciprocal and prefetch the mix block for dataset builds (#68; #68 stays open). *(Completed)*
 - **[TEST-03](TEST-03.md)** — The native loop is compared against the interpreter for ISUB_R imm32 = 0x80000000 (#78). *(Completed)*
 - **[NET-15](NET-15.md)** — The #44 fairness test waits for a parked submitter instead of a 100 ms sleep (#84). *(Completed)*
+- **[MEM-02](MEM-02.md)** — Free the previous seed's dataset before building the next (#69; #69 stays open, acceptance not met). *(Completed)*
+- **[NET-16](NET-16.md)** — Configurable login pass and rig id; `-` in the pool/wallet position refused (#73). *(Completed)*

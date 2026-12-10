@@ -8975,3 +8975,85 @@ Lead's sealed predictions: the shared-emitter blind spot was confirmed. The doc 
 - `./scripts/mutants.sh` was not run on this change. `cargo-mutants` does not generate the TEST-02 mutation (lead's statement, not re-checked here).
 - The timing figures are one sample each, and the release pair (170 s switched, 196 s baseline) is not established as noise.
 - The share verifier compares two users of `emit_body` (LIVE-01). That is out of scope here, and the same shared-emitter blind spot may apply there.
+
+### NET-15 (2026-12-10): The #44 fairness test waits for a parked submitter instead of sleeping 100 ms (#84)
+
+**Request / Goal**
+
+Issue #84. `a_released_stream_lock_goes_to_the_parked_submitter_not_back_to_the_releaser` (`src/pool_connection.rs`, `mod tls_tests`, the #44 fairness test) flaked under load. The cause is a test race, not a production fairness defect. The test slept 100 ms after seeing the submitter enter `submit_share`, and assumed that was long enough for it to park on the `stream` lock. When it had not parked, nothing was in the lock's queue, so a correct fair unlock had nobody to hand off to, and the test thread re-took the lock. Production code is unchanged. Goal: observe the parked state instead of assuming it.
+
+**Behaviour changes**
+
+Test-only. Every hunk of `git diff origin/main...HEAD -- src/pool_connection.rs` is inside `mod tls_tests`. No non-test line changed.
+
+- New helper `threads_parked_on_stream_lock` (`src/pool_connection.rs` 1826–1858). It counts the threads queued in `parking_lot_core` on the `stream` lock's parking key, using `unpark_filter` with a callback that only returns `FilterOp::Skip`, so nothing is unparked or modified. The key is the address `conn.stream.raw()` returns. The helper's doc comment states that this relies on `RawFairMutex` being a single-field newtype with the field at offset 0, and that if that broke the count would read 0 and the caller's wait would time out loudly. It also states the helper cannot make a barging lock pass.
+- `a_released_stream_lock_goes_to_the_parked_submitter_not_back_to_the_releaser` (fn at 2198; loop head, wait and in-flight check at 2216–2245; the `pending_shares` check follows at 2246): the 100 ms settle sleep is gone. Before each submitter is spawned, the test asserts that 0 threads are parked on the lock. It then polls, with a 10 s deadline (was 5 s), until the helper reports a parked thread, and asserts the count is exactly 1. The `submits_in_flight == 1` check follows. The doc comment (2166–2196) now says "parked" is observed, not assumed (#84), and records the remaining timing caveats.
+- `a_submission_blocked_on_the_stream_registers_nothing_until_it_writes` (fn at 3630; wait at 3648–3657): the 200 ms sleep before the `pending_shares` check is replaced by a 10 s poll for a parked submitter. This is the change made in the lead's follow-up commit `1d22f83` (review M2).
+- `Cargo.toml`: `parking_lot_core = "0.9.12"` under `[dev-dependencies]`, with a comment. `Cargo.lock`: one line adds `parking_lot_core` to an existing package's dependency list. No new crate: the same 0.9.x was already locked as a transitive dependency of `parking_lot`.
+
+**Files Changed**
+
+From `git diff --numstat origin/main...HEAD`, with `REVIEW_NET15.md` excluded (the reviewer ledger, 220 lines, removed before merge):
+
+- `src/pool_connection.rs`: +81 −23, all in `mod tls_tests`.
+- `Cargo.toml`: +4 (dev-dependency and comment).
+- `Cargo.lock`: +1.
+
+This entry adds `AUDIT.md` (this entry, and a correction to NET-07 after it), `tasks/NET-15.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`.
+
+Commits, oldest first: `d773a1f` (the fix, Opus-tier `rust-implementer`); `1d22f83` (lead's follow-up: review M1 doc rewording, M2 register-before-write test waits for the park, N2 and N3). The reviewer ledger's final commit is `5a2b2fa` (`git show 5a2b2fa:REVIEW_NET15.md`); earlier ledger commits are in `git log`.
+
+**Verification Performed**
+
+Observed by whoever ran each check, as reported to the scribe. The scribe did not re-run any of them.
+
+- Implementer, on the failing test before the fix: all 13 captured failures read 0 parked threads at the release. There are no logs on the branch, and the reviewer did not re-verify this figure.
+- Implementer, load comparison, alternating old and new test binaries under load: old 11/150 failures, new 0/150 (the probe adds a little time, as the implementer reports it).
+- Implementer, injection of a 200 ms delay in `submit_share`: old test 3/3 fail, new test 3/3 pass.
+- Reviewer reproduced the 200 ms injection. On the reviewer's own load, old 4/150 failures, then new 0/150.
+- Implementer, at `d773a1f`: full release suite, lib 237 passed / 3 ignored, bin 22 passed; `cargo clippy` clean.
+- Reviewer, at `d773a1f`, debug: the same counts as the implementer.
+- Lead, on this branch: `pool_connection::` tests 87 passed / 1 ignored; `cargo clippy` clean. Run on the tree then committed as `1d22f83`.
+- Break-test, implementer, at `d773a1f`: a barging lock that parks in `parking_lot_core` (unlocks unfairly, so the releasing thread can re-take it). The handoff assertion failed 5/5.
+- Break-tests, reviewer, same kind of lock: B1, which always barges, failed 6/6. B2, which barges at random (50%), failed 6/6. B3, plain `parking_lot::Mutex`, passed 20/20. This is the coverage gap disclosed in NET-07. It was not made worse here.
+- No break-test was run on `1d22f83` (the M2 change).
+
+**Findings**
+
+From the reviewer's ledger (`REVIEW_NET15.md` at `5a2b2fa`). All minor unless marked.
+
+- **M1** (minor): the new doc comment said "there is no remaining timing dependency". That dropped NET-07's F6 caveat: against a barging lock, a preemption between `drop(guard)` and the re-lock can still let the woken submitter win an iteration by accident. It also left out the 10 s deadline. Reworded in `1d22f83`.
+- **M2** (minor): the register-before-write test (`a_submission_blocked_on_the_stream_registers_nothing_until_it_writes`) still slept 200 ms. It now waits for the park, in `1d22f83`. Other sleep-based tests in the file were not reviewed for this change.
+- **M3** (minor, process): no prediction was written to the branch before the review started, and the `AUDIT.md` NET-15 entry and `tasks/NET-15.md` were required before merge. This entry and the task file address the second part. The first part is the ledger's own finding and is not addressed here.
+- **M4** (minor, unpredicted by the lead): the NET-07 break-test claims are stale. See the correction entry after this one.
+- **N1** (nit): the helper depends on the address of `RawFairMutex` being offset 0. If that changed, the count reads 0 and the wait fails loudly. Left as is.
+- **N2** (nit): the assertion message "the thread parked on the stream lock is not the submitter" overclaims. `submits_in_flight == 1` shows the submitter entered `submit_share`, not that it is the parked thread. It is true here only because no receiver is spawned in this test. Addressed in `1d22f83`.
+- **N3** (nit): the SAFETY comment on the helper covers `unpark_filter`'s no-panic and no-reentry clause, but not its clause about only calling it with an address you control. Addressed in `1d22f83`.
+
+Addressed in `1d22f83` according to its commit message; the scribe did not re-check the text of those fixes against the ledger.
+
+**Review (Opus, pr-reviewer with model override, round 1): code passes, gated on M1 and the record; 0 blocker, 0 major; 0 false positives.**
+
+Ledger `REVIEW_NET15.md`, final commit `5a2b2fa` (`git show 5a2b2fa:REVIEW_NET15.md`; the branch copy is removed before merge). Lead's sealed predictions: the probe perturbing the lock was not materialised (confirmed by reading the source). Address-key soundness matched (N1). The barging break-test reproduced (matched). The dev-dependency was fine (matched). Sibling sleep-based tests (matched, M2). Mergeable (matched). Unpredicted: M1, M4. Missed: the brief does not state a missed count, so none is recorded here. `1d22f83` was checked by the lead, not by a second reviewer.
+
+**Not Established**
+
+- CI. CI has not run.
+- Linux and x86_64. No Linux or x86_64 run was done.
+- A full test suite after `1d22f83`. The only checks recorded for it are the lead's `pool_connection::` run and clippy, both run on the tree committed as `1d22f83`.
+- A break-test on `1d22f83`. The M2 change (the register-before-write test) has had no mutation run against it.
+- The 13 captured failures' 0-parked reading. No logs are on the branch, and the reviewer did not re-verify it.
+- The old-test figure of 11/150. The reviewer's ledger lists it as not verified. The reviewer's own runs gave 4/150, then 0/150 for the new test.
+- Whether the test can fail on a badly overloaded host. The 10 s deadlines can still fail there, as the test's own doc comment says.
+- Whether plain `parking_lot::Mutex` is caught. It is not: B3 passed 20/20. That lock is eventually fair, not unconditionally fair, and no test in the suite tells it apart from `FairMutex`. This is the NET-07 gap, unchanged.
+
+### NET-07-CORRECTION (2026-12-10): The NET-07 break-test claims are stale (review M4 of NET-15)
+
+The NET-07 entry, in its break-test paragraph and the T2 bullet, says that the `std::sync::Mutex` shim needed no call-site changes and that T2 is the reliable regression gate. Both statements are stale, and the NET-07 text is left as it was written.
+
+- The shim no longer compiles. The #84 probe, `threads_parked_on_stream_lock` (added in `d773a1f`, see NET-15), calls `raw()` on the stream lock, and a `std::sync::Mutex` shim has no `raw()`.
+- With a `raw()` added to the shim, the shim still fails the test, but at the "never parked" assertion. The handoff assertion is not reached.
+- The break-test that now reaches the handoff assertion is a barging lock that parks in `parking_lot_core`. Its results, and the plain `parking_lot::Mutex` result, are recorded under NET-15's Verification Performed.
+- The NET-07 finding that no test distinguishes `FairMutex` from plain `parking_lot::Mutex` still stands. B3 passed 20/20 in NET-15.
+
+Source: review M4 of NET-15, ledger `REVIEW_NET15.md` at `5a2b2fa` (`git show 5a2b2fa:REVIEW_NET15.md`). The scribe did not re-run the shim checks; they are as the ledger records them. The NET-07 timing figures are not re-checked here.

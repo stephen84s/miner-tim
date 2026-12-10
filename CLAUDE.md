@@ -430,12 +430,10 @@
 
 ## Current task
 
-**PERF-03 — Precompute the IMUL_RCP reciprocal and prefetch the mix block for dataset builds (#68).**
-Completed. The superscalar reciprocal is computed once per instruction, not once per
-dataset item. Bit-identity holds against main on a full-dataset digest. Issue #68 stays
-open: its acceptance criterion (interleaved build times, n >= 3, quiet machine) is not met,
-and no build-time gain is claimed. Not established: an end-to-end speed-up, any prefetch
-benefit, and CI, which has not run. See [`tasks/PERF-03.md`](tasks/PERF-03.md).
+**NET-15 — The #44 fairness test waits for a parked submitter instead of sleeping 100 ms (#84).**
+Completed. Test-only: the test counts threads parked on the `stream` lock and waits for one,
+instead of assuming a 100 ms sleep was enough. No production line changed. Not established:
+CI, which has not run, a full suite after the last commit, and any Linux or x86_64 run. See [`tasks/NET-15.md`](tasks/NET-15.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

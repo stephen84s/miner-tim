@@ -47,3 +47,25 @@ pool_connection.rs, field `pools`: "Empty unless `set_pools` was called, in whic
 ### F3 (minor, pre-existing behaviour newly reachable / donation interplay) — a pool that rejects the donation wallet causes a permanent failover away from a healthy primary
 
 `relogin_as(donation)` failure → receiver falls into `reconnect()` with `self.wallet` = donation address (captured once, before the loop). If the primary rejects that login (a private/whitelisting pool or proxy that accepts only the operator's wallet), three failures move to a backup, which accepts it; the slice then ends and `relogin_as(user)` runs on the backup. With no probing back, the user now mines on the backup for good although the primary never failed for the user's wallet. Before this PR the same case looped on the primary forever with the donation wallet (strictly worse), so this is not a regression; it is a misattributed failover with no log line saying the donation login was the cause. Separately (P3, nit, pre-existing): during a long outage `reconnect()` keeps the wallet it captured at entry, so the first successful login after a slice boundary can be the donation wallet; the next loop iteration rotates back (`rotation_settled` is bounded by `rotation_settle_ms`), so it does not persist. The donation wallet never receives the user's pass/rig-id: `login()` derives `own_wallet` per call.
+
+### Break-tests (item 4) — source copied to scratchpad first, restored by `cp`, `cmp` confirmed identical after
+
+Filtered set: the 10 #72 tests plus 2 existing pin tests matched by `a_pin_with`; baseline `12 passed; 252 filtered out`.
+
+| Mutation | Killed by |
+|---|---|
+| M1 `failures < FAILOVER_AFTER` → `<=` | mid_session, no_job_or_share, failover_wraps |
+| M2 drop reset in `login()` | a_successful_login_resets |
+| M3 drop reset in `note_failed_attempt` | failover_wraps |
+| M4 `relogin_as` connects to `pools[0]` | no_job_or_share |
+| M5 delete up-front `check_pool` loop in `connect_first` | a_backup_with_a_bad_scheme, a_pin_with_a_plaintext_backup (30 s TLS read) |
+| M6 `reconnect()` uses `self.address` (failover unwired) | mid_session, failover_wraps — **and `no_job_or_share…` hung; killed by pid** |
+| M7 no wrap (`.min(len-1)`) | failover_wraps |
+
+All seven killed. `scripts/mutants.sh` not run (see F4: a reconnect mutant can hang a test until the 300 s timeout, and the debug lib suite is ~530 s here).
+
+Counts reproduced: lib 260 passed / 4 ignored, bin 30 passed (debug, `rtk proxy cargo test --lib --bins`, 530.9 s).
+
+### F4 (minor, test quality) — two tests break the file's own "never call reconnect() on the test thread" rule
+
+The helper `reconnect_within` exists because "`reconnect()` has no retry bound, so a test of it must not call it on its own thread: a broken failover would hang instead of failing." Yet `no_job_or_share_from_one_pool_reaches_the_next` and `a_single_pool_that_keeps_failing_is_retried_and_never_logs_a_switch` call `conn.reconnect()` directly inside `capture_log`. Observed under M6: `no_job_or_share…` hung indefinitely instead of failing (the run was stuck until I killed the test binary). In CI that is a job-level timeout, not a red test with a message. Fix: run them through `reconnect_within` (or a `capture_log` variant with a deadline).

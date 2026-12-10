@@ -41,6 +41,18 @@ NATIVE_LOOP=
 # Costs about 0.005% of mining time: only the rare hashes good enough to submit
 # are re-checked, not the hundreds per second that are discarded. Leave it on.
 VERIFY_SHARES=
+# PASS: login password, "x" if unset. Many pools read it as the worker name, so
+# you can tell machines apart on the pool dashboard.
+# RIG_ID: rig identifier, which other pools read instead. Not sent if unset.
+# Neither is sent while mining donation time.
+#
+# Write the value without quotes, and put nothing after it on the line: quotes,
+# trailing spaces and the spaces before a comment all become part of the value.
+# A "#" starts a comment unless written as "\#". A "$" needs no escaping.
+# While PASS is set, `make run` does not print the command it runs.
+# Equivalent to `--pass` / `--rig-id`, or MINERTIM_PASS / MINERTIM_RIG_ID.
+PASS=
+RIG_ID=
 # TLS_FINGERPRINT: pin the pool's TLS certificate by its SHA-256 fingerprint,
 # 64 hex characters. Colons are fine — paste openssl's output as-is. For several
 # certificates, separate them with commas and NO spaces; a certificate matching

@@ -430,12 +430,12 @@
 
 ## Current task
 
-**PERF-03 — Precompute the IMUL_RCP reciprocal and prefetch the mix block for dataset builds (#68).**
-Completed. The superscalar reciprocal is computed once per instruction, not once per
-dataset item. Bit-identity holds against main on a full-dataset digest. Issue #68 stays
-open: its acceptance criterion (interleaved build times, n >= 3, quiet machine) is not met,
-and no build-time gain is claimed. Not established: an end-to-end speed-up, any prefetch
-benefit, and CI, which has not run. See [`tasks/PERF-03.md`](tasks/PERF-03.md).
+**NET-16 — Configurable login pass and rig id (#73).**
+Completed. The login sends `pass` (default `"x"`) and `rigid` (when set), from `--pass` /
+`--rig-id`, `MINERTIM_PASS` / `MINERTIM_RIG_ID`, or `PASS` / `RIG_ID` in `mining.conf`
+through `make run`. Only the user's own wallet logins carry them. Not established: a live
+pool using either field, Linux, and CI, which has not run (no pull request yet). See
+[`tasks/NET-16.md`](tasks/NET-16.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

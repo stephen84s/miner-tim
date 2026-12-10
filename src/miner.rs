@@ -5,7 +5,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use crate::hex::hex_encode;
-use crate::pool_connection::{target_to_difficulty, Job, PoolConnection};
+use crate::pool_connection::{target_to_difficulty, Job, PoolConnection, WorkerIdentity};
 use crate::randomx::dataset::RandomXDataset;
 use crate::randomx::vm::RandomXVm;
 
@@ -110,6 +110,8 @@ pub struct Miner {
     native_loop: bool,
     /// Re-check every candidate share on the reference path before submitting.
     verify_shares: bool,
+    /// The login `pass` and rig-id for the user's own logins (#73).
+    identity: WorkerIdentity,
     pool_connection: Option<Arc<PoolConnection>>,
     workers: Vec<JoinHandle<()>>,
     thread_count: u32,
@@ -126,6 +128,7 @@ impl Miner {
         Self {
             native_loop: true,
             verify_shares: true,
+            identity: WorkerIdentity::default(),
             pool_connection: None,
             workers: Vec::new(),
             thread_count: 2,
@@ -158,6 +161,12 @@ impl Miner {
         self.verify_shares = enabled;
     }
 
+    /// Set the login `pass` and rig-id. Must be called before
+    /// [`Miner::initialize`], which logs in.
+    pub fn set_worker_identity(&mut self, identity: WorkerIdentity) {
+        self.identity = identity;
+    }
+
     pub fn initialize(
         &mut self,
         pool: &str,
@@ -186,10 +195,9 @@ impl Miner {
             );
         }
 
-        let connection = Arc::new(PoolConnection::with_tls_pins(
-            donate_level,
-            tls_fingerprint,
-        ));
+        let mut connection = PoolConnection::with_tls_pins(donate_level, tls_fingerprint);
+        connection.set_worker_identity(self.identity.clone());
+        let connection = Arc::new(connection);
         connection.connect(pool).map_err(|e| format!("Connection failed: {}", e))?;
         connection.login(wallet).map_err(|e| format!("Login failed: {}", e))?;
         connection.start_receiver();
@@ -1292,5 +1300,49 @@ mod nicehash_nonce_tests {
         // Byte 42 genuinely varies (not stuck): 0x01000000 sets it.
         write_nonce_le(&mut blob, 0x0100_0000, false);
         assert_eq!(blob[42], 0x01);
+    }
+}
+
+#[cfg(test)]
+mod worker_identity_tests {
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// `initialize` builds the connection and logs in, so it is where a
+    /// configured pass and rig-id could be dropped on the way (#73).
+    #[test]
+    fn initialize_logs_in_with_the_configured_pass_and_rig_id() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap().to_string();
+        let (tx, rx) = mpsc::channel::<String>();
+        thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(sock.try_clone().expect("clone"))
+                .read_line(&mut line)
+                .expect("a login request line");
+            let _ = tx.send(line);
+            let _ = sock.write_all(
+                b"{\"id\":1,\"result\":{\"id\":\"sess\",\"status\":\"OK\"}}\n",
+            );
+            thread::sleep(Duration::from_secs(2));
+        });
+
+        let mut miner = Miner::new(Arc::new(AtomicBool::new(false)));
+        miner.set_worker_identity(WorkerIdentity {
+            pass: Some("s3cret-pass".into()),
+            rig_id: Some("attic-rig".into()),
+        });
+        miner
+            .initialize(&addr, "4user", 1, crate::donate::DEFAULT_DONATE_LEVEL, None)
+            .expect("initialize against the local listener");
+
+        let line = rx.recv_timeout(Duration::from_secs(5)).expect("login line");
+        let request: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+        assert_eq!(request["params"]["pass"], "s3cret-pass");
+        assert_eq!(request["params"]["rigid"], "attic-rig");
     }
 }

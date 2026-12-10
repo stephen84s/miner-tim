@@ -1718,15 +1718,6 @@ mod rotation_tests {
         }
     }
 
-    /// Issue #90, the reviewer's probe as a test. W0 and W1 have moved to B.
-    /// W2 and W3 still hold a job for A, read before the pool moved. Run
-    /// sequentially because the check runs under the cache lock: a worker that
-    /// sat blocked on the mutex through B's build and one that arrives
-    /// afterwards are indistinguishable once they hold it.
-    ///
-    /// Before the fix this built 4 times (A, B, A again, B again), and W2/W3
-    /// ended on a second copy of B, two B datasets resident until the next
-    /// seed (about 2.8 days).
     /// The flip-back after a refused rotation: the seeds match again but there
     /// is no VM, and the worker must still rotate.
     #[test]
@@ -1736,6 +1727,15 @@ mod rotation_tests {
         assert!(!needs_rotation(SEED_A, SEED_A, false));
     }
 
+    /// Issue #90, the reviewer's probe as a test. W0 and W1 have moved to B.
+    /// W2 and W3 still hold a job for A, read before the pool moved. Run
+    /// sequentially because the check runs under the cache lock: a worker that
+    /// sat blocked on the mutex through B's build and one that arrives
+    /// afterwards are indistinguishable once they hold it.
+    ///
+    /// Before the fix this built 4 times (A, B, A again, B again), and W2/W3
+    /// ended on a second copy of B, two B datasets resident until the next
+    /// seed (about 2.8 days).
     #[test]
     fn a_stale_request_neither_evicts_nor_builds() {
         let cache: Mutex<Option<DatasetCache<Vec<u8>>>> = Mutex::new(None);

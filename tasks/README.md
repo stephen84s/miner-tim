@@ -72,3 +72,4 @@ Newest last.
 - **[NET-15](NET-15.md)** — The #44 fairness test waits for a parked submitter instead of a 100 ms sleep (#84). *(Completed)*
 - **[MEM-02](MEM-02.md)** — Free the previous seed's dataset before building the next (#69; #69 stays open, acceptance not met). *(Completed)*
 - **[NET-16](NET-16.md)** — Configurable login pass and rig id; `-` in the pool/wallet position refused (#73). *(Completed)*
+- **[MEM-03](MEM-03.md)** — A stale job no longer evicts the current dataset (#90). *(Completed)*

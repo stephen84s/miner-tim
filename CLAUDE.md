@@ -430,10 +430,9 @@
 
 ## Current task
 
-**NET-15 — The #44 fairness test waits for a parked submitter instead of sleeping 100 ms (#84).**
-Completed. Test-only: the test counts threads parked on the `stream` lock and waits for one,
-instead of assuming a 100 ms sleep was enough. No production line changed. Not established:
-CI, which has not run, a full suite after the last commit, and any Linux or x86_64 run. See [`tasks/NET-15.md`](tasks/NET-15.md).
+**MEM-03 — A stale job no longer evicts the current dataset (#90).**
+Completed. A stale request neither evicts nor builds: `get_or_generate_dataset` checks the seed against the pool's current job on a miss, under the cache lock, and returns `None`. Not established:
+the worker loop end to end, live seed rotation, x86_64, CI, and a full suite after the last commit. A doc comment is orphaned by the follow-up commit `9b9188b`; see the entry. See [`tasks/MEM-03.md`](tasks/MEM-03.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

@@ -1,6 +1,8 @@
 # REVIEW_NET16 — branch net-16-pass-rigid (NET-16, issue #73), round 1
 
-Reviewer tier: Opus (claude-opus-5-5), pr-reviewer role. Commits a931b07, f5c365a.
+Reviewer tier: Opus (claude-opus-5-5), pr-reviewer role. Commits a931b07, f5c365a; the review covers tip 27fc247
+(landed mid-review, Makefile only: `git diff f5c365a 27fc247 -- src README.md mining.conf.example` is empty,
+so every finding and the F3 repro apply to the current tip). Base re-checked at end: merge-base == origin/main c799f83.
 Base: origin/main c799f83 == merge-base (rebased, current as of `git fetch` at review start).
 No PR exists, so no CI has run; nothing here is CI evidence.
 
@@ -40,6 +42,9 @@ Issue #73 does not require rig-id redaction, but the lead's brief for this revie
 states the rig id "must never reach ... any log". One of the two is wrong; record the
 decision (a rig id is a dashboard label, so logging it is defensible) or redact it
 too and flip the assertion.
+**Recommendation:** redact `rigid` in `loggable_request` the same way as `pass`, and flip the
+assertion to `"<redacted>"`. That meets the brief as written. The lead may waive it on the
+grounds that a rig id is a dashboard label; if so, record the waiver in AUDIT.md. Not a blocker.
 
 ### F2 (Low) — the redacted debug line is not the line that was sent, and hides "x"
 `loggable_request` rebuilds the line by hand: it drops `"jsonrpc":"2.0"`, prints

@@ -83,7 +83,8 @@ dataset, waits out the 5 s timeout because the workers mining it never release,
 builds the stale seed, and then a second copy of the current seed. Probe above:
 4 builds, two B datasets resident (W0/W1 on one, W2/W3 on the other) **until the
 next epoch**, about 2.8 days. The old code does the same 4 builds and the same
-split, so this is not a regression. The new code is loud about it (two 5 s-timeout
+split, so this is not a regression. **That comparison comes from reading the old code. It was
+not run**: the probe exercised only the new `get_or_generate_dataset`. The new code is loud about it (two 5 s-timeout
 warnings), and peak residency is lower than before. But issue #69's invariant
 ("never two datasets resident") does not hold in this interleaving, so neither the
 PR text nor `AUDIT.md` may state it unconditionally. Cheap fix, for the lead to
@@ -155,7 +156,9 @@ The miner keeps running with N-1 workers and nothing in the log says so. A
 deterministic panic still kills every worker in turn, one rebuild each. The
 `a_panic...` test pins the recovery, not the reporting. Suggest a `log::error!` on
 worker-thread exit while `mining_active` is still true. It is out of scope for #69,
-so record it.
+so record it. Logger is env_logger (src/bin/minertim.rs:11), which writes to
+stderr, the same stream as the panic message. So the panic is visible where the logs
+are, and this stays a nit.
 
 ### F8 (minor, audit accuracy) — the memory claim and issue #69's acceptance criterion
 
@@ -214,8 +217,11 @@ so record it.
 
 ## Verdict
 
-**Mergeable after F5 (renumber) and F8 (memory claim wording and acceptance status
-for #69) are handled in the AUDIT entry/PR text.** No blocker or major found. The
+**The code is mergeable: no blocker or major.** Before merge, F5 (renumber) and the F8
+wording go into the AUDIT entry/PR text. **Issue #69 must NOT be closed by this PR**
+unless its acceptance criterion (a *measured* peak-RSS reduction) is either met by a
+reproduced measurement on an idle host or explicitly deferred in AUDIT.md. The ordering
+test establishes zero references to the old dataset at build time. It does not establish RSS. No blocker or major found. The
 ordering change is correct and well tested on aarch64. F1 is pre-existing and rare,
 but it bounds what may be claimed. F2 is a cheap test hardening I would take in this
 PR. F3, F4, F6 and F7 can be recorded and left.

@@ -1689,18 +1689,25 @@ fn rotation_may_proceed(in_flight: u32, pending: usize, waited: Duration, limit:
     (in_flight == 0 && pending == 0) || waited >= limit
 }
 
-/// The form of an outgoing request that may be logged: `msg` itself, except
-/// that a login's `pass` is replaced. It may be a real password (#73).
-fn loggable_request(request: &JsonRpcRequest, msg: &str) -> String {
-    if request.params.get("pass").is_none() {
-        return msg.trim().to_string();
-    }
+/// The form of an outgoing request that may be logged: what goes on the wire,
+/// except that a login's `rigid`, and any `pass` other than the default "x",
+/// are replaced. They are the user's own, and `pass` may be a real password
+/// (#73).
+fn loggable_request(request: &JsonRpcRequest) -> Result<String, String> {
     let mut params = request.params.clone();
-    params["pass"] = Value::from("<redacted>");
-    format!(
-        "{{\"id\":{},\"method\":{:?},\"params\":{}}}",
-        request.id, request.method, params
-    )
+    if params.get("pass").is_some_and(|pass| pass != "x") {
+        params["pass"] = Value::from("<redacted>");
+    }
+    if params.get("rigid").is_some() {
+        params["rigid"] = Value::from("<redacted>");
+    }
+    serde_json::to_string(&JsonRpcRequest {
+        id: request.id,
+        jsonrpc: request.jsonrpc,
+        method: request.method.clone(),
+        params,
+    })
+    .map_err(|e| format!("Serialize failed: {}", e))
 }
 
 fn write_request(
@@ -1720,7 +1727,7 @@ fn write_request(
         serde_json::to_string(&request).map_err(|e| format!("Serialize failed: {}", e))?;
     msg.push('\n');
 
-    log::debug!("Pool send: {}", loggable_request(&request, &msg));
+    log::debug!("Pool send: {}", loggable_request(&request)?);
 
     stream
         .write_all(msg.as_bytes())
@@ -4950,24 +4957,99 @@ mod tls_tests {
         assert_anonymous(&next_login(&rx), donation, "reconnect while donating");
     }
 
+    fn request(method: &str, params: Value) -> JsonRpcRequest {
+        JsonRpcRequest { id: 7, jsonrpc: "2.0", method: method.into(), params }
+    }
+
     #[test]
-    fn the_logged_login_request_does_not_contain_the_password() {
+    fn redaction_hides_the_users_pass_and_rigid_and_nothing_else() {
         let identity = WorkerIdentity {
             pass: Some(USER_PASS.into()),
             rig_id: Some(USER_RIG.into()),
         };
-        let request = JsonRpcRequest {
-            id: 7,
-            jsonrpc: "2.0",
-            method: "login".into(),
-            params: login_params("4user", Some(&identity)),
-        };
-        let msg = serde_json::to_string(&request).unwrap();
-        let logged = loggable_request(&request, &msg);
+        let login = request("login", login_params("4user", Some(&identity)));
+        let logged = loggable_request(&login).unwrap();
         assert!(!logged.contains(USER_PASS), "{logged}");
-        let logged: Value = serde_json::from_str(&logged).expect("still JSON");
-        assert_eq!(logged["params"]["pass"], "<redacted>");
-        assert_eq!(logged["params"]["rigid"], USER_RIG);
+        assert!(!logged.contains(USER_RIG), "{logged}");
+
+        let mut expected = serde_json::to_value(&login).unwrap();
+        expected["params"]["pass"] = Value::from("<redacted>");
+        expected["params"]["rigid"] = Value::from("<redacted>");
+        assert_eq!(serde_json::from_str::<Value>(&logged).unwrap(), expected);
+    }
+
+    /// A donation or unconfigured login, and a request with neither field, are
+    /// logged exactly as sent.
+    #[test]
+    fn redaction_leaves_a_default_login_and_a_submit_as_sent() {
+        for request in [
+            request("login", login_params("4user", None)),
+            request("submit", serde_json::json!({"job_id": "j", "nonce": "00000000"})),
+        ] {
+            assert_eq!(
+                loggable_request(&request).unwrap(),
+                serde_json::to_string(&request).unwrap()
+            );
+        }
+    }
+
+    thread_local! {
+        /// `Some` while a test on this thread is collecting log records.
+        static CAPTURED_LOG: std::cell::RefCell<Option<Vec<String>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The test binary's one global logger. Records are kept only for a thread
+    /// that asked, so tests running in parallel do not see each other's.
+    struct CapturingLogger;
+
+    impl log::Log for CapturingLogger {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            CAPTURED_LOG.with(|captured| {
+                if let Some(lines) = captured.borrow_mut().as_mut() {
+                    lines.push(record.args().to_string());
+                }
+            });
+        }
+        fn flush(&self) {}
+    }
+
+    fn capture_log(run: impl FnOnce()) -> Vec<String> {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            log::set_logger(&CapturingLogger).expect("no other logger in this test binary");
+            log::set_max_level(log::LevelFilter::Debug);
+        });
+        CAPTURED_LOG.with(|captured| *captured.borrow_mut() = Some(Vec::new()));
+        run();
+        CAPTURED_LOG.with(|captured| captured.borrow_mut().take().unwrap())
+    }
+
+    /// `loggable_request` being right is no use if the log call does not go
+    /// through it.
+    #[test]
+    fn redaction_is_applied_to_what_a_login_actually_logs() {
+        let (addr, rx) = generation_test_pool(1);
+        let conn = identified_conn(&addr);
+        let lines = capture_log(|| conn.login("4user").expect("login"));
+
+        // The pool still gets the real values.
+        assert_user_identity(&next_login(&rx), "on the wire");
+
+        let sent = lines
+            .iter()
+            .find_map(|line| line.strip_prefix("Pool send: "))
+            .expect("the login should have been logged at debug");
+        let sent: Value = serde_json::from_str(sent).expect("still JSON");
+        assert_eq!(sent["method"], "login");
+        assert_eq!(sent["params"]["pass"], "<redacted>");
+        assert_eq!(sent["params"]["rigid"], "<redacted>");
+        for line in &lines {
+            assert!(!line.contains(USER_PASS) && !line.contains(USER_RIG), "{line}");
+        }
     }
 
     // --- GitHub #41: a share from a replaced connection is refused unsent ---

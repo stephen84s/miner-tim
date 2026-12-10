@@ -44,6 +44,8 @@ RIG_ID=                  # blank = not sent
 apart on a pool's dashboard; which of the two a pool reads is up to the pool.
 Neither is sent while mining donation time. In `mining.conf`, write the value
 with nothing after it on the line, and see `mining.conf.example` for `#`.
+For a real password, prefer the `MINERTIM_PASS` environment variable to `--pass`:
+command-line arguments are visible to other users in `ps`.
 
 A note on that first line: `pool.supportxmr.com` presents self-signed
 certificates (three different ones, as of December 2026), so it needs

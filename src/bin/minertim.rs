@@ -89,6 +89,12 @@ fn main() {
         std::process::exit(if args.len() < 3 { 1 } else { 0 });
     }
 
+    // Before anything below can log: the pool and wallet are logged, and
+    // `--pass=...` in either position would be logged with them.
+    if let Err(e) = check_positionals(&args) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
     let pool = &args[1];
     let wallet = &args[2];
     let threads: u32 = args.get(3)
@@ -299,6 +305,20 @@ fn main() {
         miner.get_unsent_shares(),
         miner.get_pending_shares(),
     );
+}
+
+/// Refuse an option where `<pool>` or `<wallet>` belongs. The message must not
+/// repeat the argument: it may hold a password.
+fn check_positionals(args: &[String]) -> Result<(), String> {
+    for (i, name) in [(1, "pool"), (2, "wallet")] {
+        if args.get(i).is_some_and(|a| a.starts_with('-')) {
+            return Err(format!(
+                "Usage error: the <{name}> argument starts with '-'. <pool> and <wallet> \
+                 must come first, with options after them. See --help."
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Parse `--donate-level N` or `--donate-level=N` from the args, defaulting to

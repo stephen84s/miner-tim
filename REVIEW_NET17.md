@@ -16,13 +16,13 @@ Scope: Makefile hunk handed to ci-reviewer (concurrent). No JIT/bench/workflow f
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Correctness vs claim | in progress |
-| 2 | Silent failure | pending |
-| 3 | Switches / fail-safe / composition | pending |
-| 4 | Tests (break-tests) | pending |
-| 5 | Resource use | pending |
-| 6 | Docs / audit | pending |
-| 7 | Concurrency | pending |
+| 1 | Correctness vs claim | done — matches claim |
+| 2 | Silent failure | done — F1, F3 |
+| 3 | Switches / fail-safe / composition | done — no finding |
+| 4 | Tests (break-tests) | done — 10/10 mutants killed, F4 |
+| 5 | Resource use | done — no finding |
+| 6 | Docs / audit | done — F2, F5 |
+| 7 | Concurrency | done — no finding |
 
 ## Findings
 
@@ -69,3 +69,29 @@ Counts reproduced: lib 260 passed / 4 ignored, bin 30 passed (debug, `rtk proxy 
 ### F4 (minor, test quality) — two tests break the file's own "never call reconnect() on the test thread" rule
 
 The helper `reconnect_within` exists because "`reconnect()` has no retry bound, so a test of it must not call it on its own thread: a broken failover would hang instead of failing." Yet `no_job_or_share_from_one_pool_reaches_the_next` and `a_single_pool_that_keeps_failing_is_retried_and_never_logs_a_switch` call `conn.reconnect()` directly inside `capture_log`. Observed under M6: `no_job_or_share…` hung indefinitely instead of failing (the run was stuck until I killed the test binary). In CI that is a job-level timeout, not a red test with a message. Fix: run them through `reconnect_within` (or a `capture_log` variant with a deadline).
+
+Parser break-tests (`src/bin/minertim.rs`, `--bin minertim -- backup_pool`, 5 tests): B1 env always wins over flags → 2 failed; B2 empty flag pushed instead of warned → `an_empty_backup_pool_flag_does_not_erase_the_env_list` failed; B3 option-looking value accepted → `an_option_after_backup_pool…` failed. Restored, `cmp` identical.
+
+Integration + lint: `cli.rs` 2 passed; `cargo clippy --all-targets` clean. Implementer's 260 / 30 / 2 reproduced.
+
+### Item 3 — switches and composition: no finding
+
+No safety switch touched. `--backup-pool` composition: an empty flag warns and does not erase `MINERTIM_BACKUP_POOLS` (tested, B2); flags replace env (documented, tested); a value starting with `-` is refused without echo; an empty env entry is a hard error (exit 2), i.e. fails loud. Env entries are not checked for a leading `-` (nit: a mistaken env value is then logged as a pool address; the env is operator-set, so low risk).
+
+### Item 5 — resources: no finding (a `Vec<String>` and three atomics).
+
+### Item 7 — concurrency: no finding (see "Settled"). Known and accepted by the brief: `TcpStream::connect` has no timeout, so a blackholed pool costs ~3 × (OS connect timeout + 5 s) before failover.
+
+### F5 (minor, audit / item 6) — no task file, no AUDIT entry, no in-repo prediction
+
+There is no `tasks/NET-17.md` and no `AUDIT.md` entry on the branch, so there is nowhere for the `**Review (Opus, round 1): …**` paragraph or the pre-review expected findings to land. A file `expect-net17.md` exists in the lead's scratch area dated before this review started; I did not read it (so as not to be graded against what I had seen). It should be copied into the task file/AUDIT entry so the prediction is on record. Not a blocker while there is no PR.
+
+README / help / `mining.conf.example` claims checked against code: 3 failures, wrap, no probe-back, startup once each, accept-then-drop never fails over, shared wallet/pass/rig-id/pins, pin requires TLS on every pool — all accurate. No orphaned doc comments (the new functions were inserted above `connect()`, which had none). `#72` is the GitHub issue.
+
+## Verdict (round 1)
+
+**Mergeable once a PR exists and CI is green, after the minor items.** No blocker, no major. Nothing crosses pools: shares/jobs are fenced by the #41 generation check, workers compare jobs by `Arc` identity, every connect path goes through the pin/plaintext guard, the donation wallet never gets the user's pass/rig-id and does not persist past one receiver iteration. Recommended before merge: F4 (hanging tests) and F1 (log the pool list); F2 a one-line fix; F3 at least a README sentence; F5 at PR time.
+
+Predictions vs result: P1 confirmed, P2 confirmed (folded into F1), P3 confirmed as nit, P4 confirmed (F5), P5 wrong — the `<=` mutant is killed by three tests.
+
+Not verified: no live pool session; no real TLS failover with a pin (only the plaintext-backup refusal and the scheme check); blackholed-host timing; `scripts/mutants.sh` not run; ARM64/JIT not relevant and not touched. Makefile hunk left to ci-reviewer.

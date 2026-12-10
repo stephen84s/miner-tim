@@ -518,7 +518,8 @@ pub struct PoolConnection {
     nicehash_logged: AtomicBool,
     address: Mutex<String>,
     /// The primary pool followed by the backups (#72). Empty unless
-    /// `set_pools` was called, in which case `address` is the only pool.
+    /// `set_pools` was called. When it is empty, `address` (the last
+    /// `connect()` target) is the only pool; see `current_pool()`.
     pools: Vec<String>,
     /// Which entry of `pools` is in use. Moves only on failure: there is no
     /// probing back to the primary.

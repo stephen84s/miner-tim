@@ -133,3 +133,35 @@ bare `#73` (GitHub) — correct.
   existing `donation_logins_...` test. (a) also catches any future new log line.
 - `!user.is_empty()` in `own_wallet`: equivalent mutant — `login()` fills `user_wallet`
   before the check, so it is empty only when `wallet` is also empty. Not a gap.
+- M5 `parse_text_with`: `value = usable(flag, v)` (drop `.or(value)` in the `=` branch, so an
+  empty `--pass=` erases the earlier setting): RED — `an_empty_or_missing_pass_or_rig_id_keeps_the_earlier_setting`.
+- M6 `Miner::initialize` no longer calls `connection.set_worker_identity`: RED —
+  `initialize_logs_in_with_the_configured_pass_and_rig_id`.
+- M7 `login_params` always sends `"pass":"x"`: RED — `pass_and_rig_id_are_each_optional`,
+  `initialize_logs_in_...`, `donation_logins_...`.
+Unmutated filtered runs: lib 7 passed, bin 3 passed (non-zero, filters matched).
+Scratch worktree removed afterwards; this worktree was never mutated.
+
+## Predictions graded
+- P1 (escape via error string / pool reply): partly hit — F4 (pool reply verbatim) is real
+  but needs a pool to echo; the actual default-level leak was F3, via argv misordering,
+  which P5 gestured at but did not predict precisely.
+- P2 (user_wallet == donation address / unset user_wallet): miss — clean.
+- P3 (rigid unredacted; non-object params panic): rigid half hit (F1); panic half miss
+  (`.get("pass")` on non-object returns None).
+- P4 (call-site redaction untested): hit (M4 green, F7).
+- P5 (argument parser swallowing): hit, as F3 (positionals) rather than flag-swallowing.
+- P6 (no audit/task trail): hit (F6).
+
+## Verdict
+**Review (Opus, round 1): CHANGES REQUESTED — 0 High, 1 Medium (F3), 4 Low (F1, F2, F6, F7), 2 Info (F4, F5).**
+The core property holds and is well defended. A donation login cannot carry the user's
+pass or rig id on any path checked: first login, rotation, failed donation relogin, failed
+return relogin, reconnect mid-donation, a concurrent keepalive reconnect, a user wallet equal
+to a donation address, and a poisoned lock. M1, M2 and M7 show the tests catch exactly that
+defect. The redaction at the `write_request` call site has no test (M4). F3 is the blocker. It
+needs no debug level and no pool cooperation: the common flags-first habit,
+`minertim --pass=SECRET pool wallet`, prints the password twice at the default info level.
+It is a one-line fix: refuse a pool or wallet positional that starts with `-`, with a
+usage error that does not echo the value. Fix it with a test, and decide F1 explicitly.
+False positives raised: none known at time of writing.

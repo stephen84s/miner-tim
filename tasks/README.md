@@ -69,3 +69,4 @@ Newest last.
 - **[TEST-04](TEST-04.md)** — The #41 stale-share tests wait for the channel to disconnect instead of a 200 ms quiet window (#76). *(Completed)*
 - **[PERF-03](PERF-03.md)** — Precompute the IMUL_RCP reciprocal and prefetch the mix block for dataset builds (#68; #68 stays open). *(Completed)*
 - **[TEST-03](TEST-03.md)** — The native loop is compared against the interpreter for ISUB_R imm32 = 0x80000000 (#78). *(Completed)*
+- **[NET-16](NET-16.md)** — Configurable login pass and rig id; `-` in the pool/wallet position refused (#73). *(Completed)*

@@ -18,13 +18,13 @@ benches, workflows, Makefile or scripts. Nothing to hand off.
 
 | # | Item | State |
 |---|------|-------|
-| 1 | Correctness | in progress |
-| 2 | Silent failure | pending |
-| 3 | Switches | pending |
-| 4 | Tests / break-tests | pending |
-| 5 | Resources | pending |
-| 6 | Docs / audit | pending |
-| 7 | Concurrency | pending |
+| 1 | Correctness | done: no hashing without a VM for the job's seed; see Notes |
+| 2 | Silent failure | done: F1 (a dead worker is visible only at stop()), F3 |
+| 3 | Switches | done: not touched; verifier re-armed on every successful rotation |
+| 4 | Tests / break-tests | done: M1-M5c, mutants 10 caught / 2 unviable reproduced; F1, F2 |
+| 5 | Resources | done: no new allocation; the None path holds no dataset |
+| 6 | Docs / audit | done: no AUDIT entry or task file yet (pre-PR); F3 |
+| 7 | Concurrency | done: no lock inversion, no spin, no thrash; see Notes |
 
 ## Findings
 
@@ -74,3 +74,53 @@ mislabelled, not missing.
 "the pool has moved off the seed this job needs" also fires when get_work() is None
 (reconnect, donation relogin drain, an algo-withdrawn job). Suggest "is no longer on (or has
 no job for) this seed".
+
+### Mutation run (reproduced)
+`./scripts/mutants.sh 'get_or_generate_dataset|job_is_on_seed|rotate_to_seed' rotation_tests`:
+12 mutants, 10 caught, 2 unviable. This matches the claim. The two unviable mutants are
+`get_or_generate_dataset -> Some(Arc::new(Default::default()))` (T has no Default) and `&&`->`||`
+in the let-chain. They are not the `?` or the let-else. The scope does not include worker_loop,
+so M1 is outside what this run can see. `mutants.out/` (gitignored) was left by this run.
+
+Clippy: `cargo clippy --all-targets -- -D warnings` clean.
+
+## Notes (checked, not findings)
+- **After a None.** rotate_to_seed sets `*vm = None` and calls `verifier.release()` before the
+  lookup. On None, `current_key` is not advanced. The next iteration rotates because of
+  `vm.is_none()` (F1). It resets pipeline_ready (`= false`) on success. New-job blobs are reset
+  by `is_new_job`, and `nonce` continues as before (not reset per job, which is pre-existing). The verifier keeps
+  its old `enabled` flag with no dataset. That is harmless only because no hash can run before
+  a successful rotation, which calls `rekey` + `set_enabled`.
+- **Spin.** The None path has no sleep. It converges because the next top-of-loop `get_work`
+  returns the job the predicate just saw (or a newer one). It can repeat only if the pool's job
+  changes between two adjacent reads every time. With no job, the loop idles at 100 ms.
+- **Thrash.** A refused request evicts nothing, so a refusal never forces a rebuild. Builds
+  happen only for the seed that is current under the lock.
+- **Lock order.** `is_current` takes `current_job` while holding the cache lock. Every
+  `current_job` lock in pool_connection.rs (lines 835, 846, 1266, 1334, 1393, 1427) is a short
+  assignment or clone that calls nothing in miner code. Nothing outside the workers touches
+  the cache: stats and stop() never lock it. No inversion.
+- **Poisoned `current_job`.** `get_work` returns None, so the predicate is always false. The
+  top-of-loop read idles too. Pre-existing.
+- **Donation.** `relogin_as` uses the same PoolConnection, so the predicate follows the
+  donation pool's seed. The relogin drain (`current_job = None`) makes misses refuse and idle.
+  Two full builds per slice when the donation pool is on another seed is pre-existing (MEM-02
+  behaviour) and only possible near a seed-epoch boundary. Out of scope.
+- **Flip-backs.** A->B->A: A is current, so it evicts B and builds A (tested). Workers still
+  on B jobs then miss, are refused, re-read and hit A.
+- **Wrong hashes.** VM, dataset and job seed always agree. `new_full(seed_hash, dataset)` gets a
+  dataset for `seed_hash` from a hit or a build, and `current_key = job.seed_hash`. A stale hit
+  mines at most one hash on a stale job with correct hashes, which is pre-existing.
+- **stop().** No new blocking. A None returns to the `mining_active` check at once.
+- Not verified: worker_loop end-to-end (no harness), live seed rotation against a pool, CI
+  (there is no PR, so CI has not run), x86_64 behaviour beyond this aarch64 host.
+
+## Predictions vs result
+P1 confirmed (M1 survives). P2 confirmed: no VM-less hashing, but only through the `vm.is_none()`
+clause (F1). P3 confirmed. P4 confirmed: no AUDIT.md entry, no tasks/MEM-03.md, and no
+pre-review predictions from the author. Expected pre-PR. The lead must add them.
+
+## Verdict
+**Mergeable**, with F1 (minor) and F2/F3 (nits) recommended but not blocking. No wrong-hash,
+memory-safety or deadlock path found. Before merge: the AUDIT.md entry and the task file, a
+review paragraph naming this tier (Opus, round 1), and a CI run once a PR exists.

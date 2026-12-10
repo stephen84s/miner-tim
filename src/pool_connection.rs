@@ -5544,6 +5544,24 @@ mod tls_tests {
         assert!(reconnected);
     }
 
+    /// Run a whole test body on its own thread and fail, rather than hang, if
+    /// it does not finish. For tests that need `reconnect()` inside
+    /// `capture_log`: the capture is thread-local, so the call cannot move to
+    /// another thread on its own.
+    fn run_within(limit: Duration, body: impl FnOnce() + Send + 'static) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            body();
+            let _ = tx.send(());
+        });
+        if rx.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            panic!("test body did not finish within {limit:?}");
+        }
+        if let Err(panic) = worker.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
     #[test]
     fn startup_tries_each_backup_once_and_stops_at_the_first_success() {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -5627,58 +5645,62 @@ mod tls_tests {
     /// The default setup: no backups, so there is nothing to switch to.
     #[test]
     fn a_single_pool_that_keeps_failing_is_retried_and_never_logs_a_switch() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (ok, fail) = (Reply::Ok(None), Reply::Fail);
-        let a = scripted_pool("a", &[ok, fail, fail, fail, fail, ok], tx);
-        let conn = failover_conn(vec![a]);
-        conn.connect_first("4user").expect("login");
+        run_within(Duration::from_secs(30), || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (ok, fail) = (Reply::Ok(None), Reply::Fail);
+            let a = scripted_pool("a", &[ok, fail, fail, fail, fail, ok], tx);
+            let conn = failover_conn(vec![a]);
+            conn.connect_first("4user").expect("login");
 
-        let lines = capture_log(|| assert!(conn.reconnect()));
+            let lines = capture_log(|| assert!(conn.reconnect()));
 
-        assert_eq!(contacted(&rx, 6), ["a"; 6]);
-        assert!(!lines.iter().any(|l| l.starts_with("Switching")), "{lines:?}");
+            assert_eq!(contacted(&rx, 6), ["a"; 6]);
+            assert!(!lines.iter().any(|l| l.starts_with("Switching")), "{lines:?}");
+        });
     }
 
     /// B's login reply carries no job, so a job still present afterwards could
     /// only be A's.
     #[test]
     fn no_job_or_share_from_one_pool_reaches_the_next() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let a = scripted_pool("a", &[Reply::Ok(Some("a-job"))], tx.clone());
-        let b = scripted_pool("b", &[Reply::Ok(None), Reply::Ok(None)], tx);
-        let conn = Arc::new(failover_conn(vec![a, b.clone()]));
-        conn.connect_first("4user").expect("login");
-        let job = conn.get_work().expect("a's job");
-        conn.submit_share(&job.job_id, "00000000", "ab", job.generation)
-            .expect("written to a");
-        assert_eq!(conn.get_pending_shares(), 1);
+        run_within(Duration::from_secs(30), || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let a = scripted_pool("a", &[Reply::Ok(Some("a-job"))], tx.clone());
+            let b = scripted_pool("b", &[Reply::Ok(None), Reply::Ok(None)], tx);
+            let conn = Arc::new(failover_conn(vec![a, b.clone()]));
+            conn.connect_first("4user").expect("login");
+            let job = conn.get_work().expect("a's job");
+            conn.submit_share(&job.job_id, "00000000", "ab", job.generation)
+                .expect("written to a");
+            assert_eq!(conn.get_pending_shares(), 1);
 
-        // A answers no more logins: three failures, then B.
-        let lines = capture_log(|| assert!(conn.reconnect()));
+            // A answers no more logins: three failures, then B.
+            let lines = capture_log(|| assert!(conn.reconnect()));
 
-        assert_eq!(contacted(&rx, 6), ["a", "a", "a", "a", "a", "b"]);
-        assert_eq!(
-            lines.iter().filter(|l| l.starts_with("Switching from pool")).count(),
-            1,
-            "{lines:?}"
-        );
-        assert!(conn.get_work().is_none(), "a's job survived the switch");
-        assert_eq!(conn.get_pending_shares(), 0);
-        assert_eq!(conn.get_lost_shares(), 1);
-        assert_eq!(*conn.session_id.lock().unwrap(), "sess-b");
+            assert_eq!(contacted(&rx, 6), ["a", "a", "a", "a", "a", "b"]);
+            assert_eq!(
+                lines.iter().filter(|l| l.starts_with("Switching from pool")).count(),
+                1,
+                "{lines:?}"
+            );
+            assert!(conn.get_work().is_none(), "a's job survived the switch");
+            assert_eq!(conn.get_pending_shares(), 0);
+            assert_eq!(conn.get_lost_shares(), 1);
+            assert_eq!(*conn.session_id.lock().unwrap(), "sess-b");
 
-        let err = conn
-            .submit_share(&job.job_id, "00000000", "ab", job.generation)
-            .expect_err("a share hashed on a's job");
-        assert!(err.starts_with("Stale job"), "{err}");
-        conn.send_message("keepalived", serde_json::json!({})).expect("send");
-        let (name, next) = rx.recv_timeout(Duration::from_secs(5)).expect("a line at b");
-        assert_eq!((name, next["method"].as_str()), ("b", Some("keepalived")));
+            let err = conn
+                .submit_share(&job.job_id, "00000000", "ab", job.generation)
+                .expect_err("a share hashed on a's job");
+            assert!(err.starts_with("Stale job"), "{err}");
+            conn.send_message("keepalived", serde_json::json!({})).expect("send");
+            let (name, next) = rx.recv_timeout(Duration::from_secs(5)).expect("a line at b");
+            assert_eq!((name, next["method"].as_str()), ("b", Some("keepalived")));
 
-        // A donation relogin goes to the pool in use, not the primary.
-        conn.relogin_as("4donation").expect("relogin");
-        let (name, login) = rx.recv_timeout(Duration::from_secs(5)).expect("relogin");
-        assert_eq!((name, login["params"]["login"].as_str()), ("b", Some("4donation")));
+            // A donation relogin goes to the pool in use, not the primary.
+            conn.relogin_as("4donation").expect("relogin");
+            let (name, login) = rx.recv_timeout(Duration::from_secs(5)).expect("relogin");
+            assert_eq!((name, login["params"]["login"].as_str()), ("b", Some("4donation")));
+        });
     }
 
     /// An `Err` alone would not show the up-front check works: the per-pool

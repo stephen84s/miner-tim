@@ -81,3 +81,58 @@ a hand-written parking_lot_core lock parking on its own address.
   added it **FAILS at iteration 0 "the submitter never parked" after 10.00 s**.
   Claim 6 confirmed: the handoff assertion is no longer reached by a std
   shim. Still red, right direction.
+
+### Item 7 — flake under load
+
+Host load average ~609 (other agents building in sibling worktrees); no extra
+load added. Debug test binary, `--exact`, sequential:
+- **new test: 150/150 pass**, max 0.68 s per run (10 s deadline never near).
+- **old test (origin/main source, same conditions, run right after): 146/150,
+  4 FAIL.** The environment reproduces the flake, so the 150/0 is evidence.
+1 ms poll: each poll takes one bucket lock, cannot delay the submitter's park
+beyond a bucket-lock hold. Deadline 10 s cannot red-flake in practice.
+
+### Item 4b — same pattern elsewhere
+
+- `stream_lock_held` registration test (~l.3640): holds stream, spawns
+  submitter, `sleep(200ms)`, asserts `pending_shares` empty. If the submitter
+  has not reached the lock, the assertion is vacuously true: under load it
+  **false-passes** against a register-before-write regression; it cannot
+  red-flake. **M2 (minor, pre-existing, out of NET-15 scope):** could now
+  wait on `threads_parked_on_stream_lock == 1` before asserting.
+- ~l.3593 `sleep(100ms) // let it arrive at the insert`: same shape, but the
+  submitter blocks on `pending_shares` (std Mutex), which the probe cannot
+  see. False-pass direction only. Note.
+- ~l.4085 waits on `submits_in_flight` then asserts pending==0: correct
+  whether or not parked. OK. 2111/2316 are receiver-start settles in timing
+  tests, not park assumptions.
+
+### Item 6 — docs
+
+- **M1 (minor):** the new doc says "Once a thread is in that queue it leaves
+  only by being unparked, so there is no remaining timing dependency." That
+  drops NET-07's F6 correction: against a barging lock, a test-thread
+  preemption between `drop(guard)` and the re-lock still lets the woken
+  submitter win an iteration by accident (false pass). Needs 10/10
+  iterations to pass, so negligible in practice, but the sentence is the
+  same overclaim F6 already corrected once. Also the 10 s deadline is itself
+  a timing dependency (red direction). Reword to "no remaining timing
+  dependency in the red direction short of the 10 s deadline; a barging lock
+  passes an iteration only if the test thread is preempted between release
+  and re-lock".
+- **N2 (nit):** message "the thread parked on the stream lock is not the
+  submitter" overclaims: `submits_in_flight == 1` proves the submitter
+  entered `submit_share`, not that it is the parked thread. True here only
+  because no receiver is spawned in this test.
+- **M3 (minor, process):** no `AUDIT.md` NET-15 entry, no `tasks/NET-15.md`,
+  no written prediction for this review on the branch. Expected before merge.
+- Doc comment on `threads_parked_on_stream_lock` sits directly on that fn
+  (not orphaned); `LIVE_TLS_FINGERPRINT`-style comment below it still owns its
+  const. OK.
+
+### Item 5 — resource / dependency
+
+Cargo.lock: +1 line (`parking_lot_core` in minertim's deps list); package
+0.9.12 was already locked via parking_lot 0.12.5, so no new crate, one global
+parking table. Dev-only, zero release-binary impact. `lock_api` exposes no
+waiter count, so the dependency is justified.

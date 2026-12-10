@@ -22,13 +22,13 @@ Handed off: Makefile hunk -> ci-reviewer (running concurrently). No jit/bench/wo
 ## Coverage ledger
 | # | Item | Status |
 |---|------|--------|
-| 1 | Correctness | pending |
-| 2 | Silent failure / leak paths | pending |
-| 3 | Switch fail-safe / composition | pending |
-| 4 | Tests (break-tests) | pending |
-| 5 | Resource use | pending |
-| 6 | Docs / audit | pending |
-| 7 | Concurrency | pending |
+| 1 | Correctness | done: identity bound to the wallet string sent, in the same call; defaults unchanged ("x", no rigid) |
+| 2 | Silent failure / leak paths | done: F1-F4; poisoned lock fails to anonymous |
+| 3 | Switch fail-safe / composition | done: empty/missing value warns (name only), keeps earlier setting; flag beats env; last non-empty wins |
+| 4 | Tests (break-tests) | done, see Break-tests |
+| 5 | Resource use | done: nothing new beyond a cloned String pair; clean |
+| 6 | Docs / audit | done: F6 |
+| 7 | Concurrency | done: identity immutable after Arc; no TOCTOU (see Checked and clean) |
 
 ## Findings
 
@@ -105,3 +105,12 @@ same as xmrig `-p`. One README sentence ("prefer MINERTIM_PASS") would close it.
 - `set_worker_identity` takes `&mut self` before `Arc::new`; identity is immutable
   once shared. No concurrency surface. (`Miner::set_worker_identity` after
   `initialize` is a silent no-op; doc says so. Info.)
+
+### F6 (Low, process) — no task file, no AUDIT.md entry, no written predictions
+`tasks/NET-16.md` does not exist; `AUDIT.md` has no NET-16 entry (the only #73 mentions are
+RESEARCH-03 saying it is unworked). So the review's *expected* findings were not written down
+by the lead before this review; this ledger's Predictions section is the reviewer's own.
+The entry must also record the call-site-redaction gap (break-test M4) and this review
+paragraph. README/help/mining.conf.example are otherwise accurate after 27fc247
+("Equivalent to `--pass`" stays true; the recipe now uses MINERTIM_PASS). Issue refs are
+bare `#73` (GitHub) — correct.

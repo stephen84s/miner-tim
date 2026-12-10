@@ -8,13 +8,13 @@ stub `cargo` on PATH and a stub `target/release/minertim` that prints argv/env;
 | # | Item | State |
 |---|---|---|
 | 1 | Can the gate still go red (env POOL/WALLET actually ignored) | done: load-bearing (G-0) |
-| 2 | Commands/flags mean what the change says | pending |
+| 2 | Commands/flags mean what the change says | done: F1-F4 (comment claims -e coverage; it has none) |
 | 3 | Required-check names | n/a (no workflow change) |
 | 4 | Path filters / conditionals | n/a |
 | 5 | Live config | n/a (no PR, no protection change) |
-| 6 | Platform assumptions | pending |
+| 6 | Platform assumptions | GNU make 3.81 only; no gmake 4.x on this machine, not verified there |
 | 7 | Resource limits | n/a |
-| 8 | Coverage given up / behaviour changes | pending |
+| 8 | Coverage given up / behaviour changes | done: F1, F2, F5; other targets lose inherited keys in their env (no consumer found in scripts/, src, benches, tests, .github; run12h.sh reads mining.conf directly) |
 
 ## Findings
 (as found)
@@ -90,3 +90,49 @@ pass `MINERTIM_BACKUP_POOLS=evil:1 c:3`. Now applies to every key.
 - `TLS_FINGERPRINT=AA:BB, CC:DD`: old split into `[AA:BB,] [CC:DD]` (stray positional), new one arg.
 - `export POOL=...` in conf: argv identical, no longer leaks into cargo's env.
 - `override THREADS=6`, `POOL:=...` unchanged.
+- `make run "WALLET=4it's"`: main failed with a shell syntax error; branch passes `[4it's]`.
+- PASS still hides the command line (`make run PASS=secret` echoes only `cargo build`).
+- MINERTIM_PASS / MINERTIM_BACKUP_POOLS from the shell still reach the binary when the keys are unset.
+
+### F8 (nit) Stale comments and docs
+- src/bin/minertim.rs:646-648 still cites `$(if $(NATIVE_LOOP),...)`; the Makefile now uses `opt`.
+  The behaviour it describes (blank conf key suppresses the flag) still holds.
+- mining.conf.example / README: the "quotes become part of the value" warning is written for
+  PASS/RIG_ID only. On the branch it is true of every key (F1). With the proposed patch it
+  stays true of PASS/RIG_ID only, so no doc change is needed for F1.
+- Blank POOL (`make run POOL=`) now passes an empty first argument `[]` instead of shifting the
+  wallet into the pool slot. An improvement; a `$(error)` would be clearer (not patched).
+
+## Proposed patch (tested in scratch copy, not applied)
+/private/tmp/claude-501/s/898787134428/scratchpad/ci05-review.patch (diff branch -> patched Makefile):
+1. Reset value written literally (`$(if $(filter POOL,$(k)),pool.supportxmr.com:443)`), no
+   `$(k)_DEFAULT` lookup (F3).
+2. Non-free-text keys read with `$($(1))` (make-expanded, as on main), stripped, one surrounding
+   `"..."` or `'...'` removed, then single-quoted (F1, F2). PASS/RIG_ID unchanged.
+3. Guard variables and helpers declared `override`, so `make -e` cannot replace them;
+   `CONF_BY_E` (origin exactly "environment override") makes `run` stop with an error naming
+   the keys -e took from mining.conf (F4). `make -e test` is unaffected.
+4. `CONF_FROM_ENV` (inherited, non-empty) printed by `run` as a `$(warning)` (F5).
+
+Patched results (scratchpad all.sh, 30 cases, old/new/patched outputs in scratchpad all.out
+and patched.out): quoted, reference and comment confs give main's argv; env POOL ignored with
+a warning; WALLET_DEFAULT / POOL_DEFAULT no longer substitute; `-e` with POOL in env and conf
+stops with "make -e replaced POOL from mining.conf with the environment; run without -e"
+(also under `--no-print-directory -e`, `MAKEFLAGS=e`, and env `run-checks= CONF_KEYS= CONF_BY_E=`);
+`-e` with no conf key in env runs normally; PASS `a$b c` and RIG_ID `it's` unchanged; command-line
+`CONF_KEYS=` cannot disable the guard. Can-it-go-red evidence for each piece is the branch
+itself, which lacks it and gives the bad output in the matching case; I did not separately
+delete each piece from the patched copy.
+A first draft of the -e check read MAKEFLAGS' first word and missed `--no-print-directory -e`
+(3.81 puts long options first); the origin-based check replaced it.
+Residue: `WALLET=$$(cmd)` shell substitution is still not run (passed as `$(cmd)`, fails
+loudly); `THREADS="4` (unbalanced) passes `"4` and auto-detects silently (on main an unbalanced
+quote was a shell syntax error).
+
+## Verdict
+Not mergeable as is. G-0 holds: the plain-env hole is closed. But F1 and F2 break mining.conf
+forms that worked on main, two of them silently (DONATE_LEVEL falls to 5%, THREADS to auto),
+against issue #93's explicit requirement, and F3 is a new hole introduced by the change. With
+the patch above or an equivalent, mergeable.
+Not verified: GNU make 4.x (not installed); the real binary's response to quoted POOL/WALLET
+(inferred from code); anything against a live pool.

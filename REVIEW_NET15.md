@@ -27,13 +27,13 @@ no hand-off needed.
 
 | # | Item | Status |
 |---|------|--------|
-| 1 | Correctness of change | in progress |
-| 2 | Silent failure (probe perturbation) | in progress |
+| 1 | Correctness of change | done |
+| 2 | Silent failure (probe perturbation) | done |
 | 3 | Safety switches | n/a (test-only) |
-| 4 | Tests / break-tests | pending |
-| 5 | Resource use | pending |
-| 6 | Docs / audit | pending |
-| 7 | Concurrency / flake under load | pending |
+| 4 | Tests / break-tests | done |
+| 5 | Resource use | done |
+| 6 | Docs / audit | done |
+| 7 | Concurrency / flake under load | done |
 
 ## Findings
 
@@ -169,3 +169,40 @@ waiter count, so the dependency is justified.
 - **M3 reframed:** an AUDIT.md entry recording this review cannot predate it;
   its absence now is expected, required before merge. The actual gap: no lead
   prediction was written to the branch before this review started.
+
+### Item 1 — deterministic reproduction of the race (injection)
+
+Mutation: `std::thread::sleep(200ms)` inserted in `submit_share` *after*
+`submits_in_flight.fetch_add` + `InFlight` guard (so the old test's in-flight
+wait cannot absorb it), applied to origin/main's file and to the branch's
+file, both binaries built, source restored by cp, `cmp` identical, tree clean.
+- old test + injection: **3/3 FAIL, iteration 0, handoff assertion**, on a
+  correct FairMutex. That is the claimed race: false red.
+- new test + injection: **3/3 PASS** (2.4-2.7 s: 10 x 200 ms + waits).
+Implementer's 3/3 / 3/3 reproduced. Root cause and fix confirmed.
+
+### Full suite and clippy (branch head, unmodified)
+
+`cargo test`: lib **237 passed, 0 failed, 3 ignored (240 total)**; bin 22
+passed; a third target 0 passed/0 total (no tests in it, not a filter).
+`cargo clippy --all-targets -- -D warnings`: clean.
+Integration test targets did not print result lines in my grep; not checked
+further, they are untouched by this diff.
+
+## Verdict
+
+**Mergeable after docs, no code blockers.** No blocker, no major.
+- M1 (minor): reword "no remaining timing dependency" (drops NET-07 F6
+  caveat; also the 10 s deadline).
+- M2 (minor, pre-existing, optional follow-up): ~l.3640 registration test's
+  200 ms sleep is vacuous under load; can use the new probe.
+- M3 (minor, process): no prediction written before this review; AUDIT.md
+  NET-15 entry + task file required before merge (expected absent now).
+- N1, N2, N3 nits (repr(transparent), assertion message, SAFETY clause).
+
+Predictions vs result: P1 hit, P2 hit, P3 hit (qualified to near-equivalent),
+P4 hit, P5 hit, P6 hit. Missed in prediction: M1 (F6 regression), M2.
+
+Not verified: the implementer's "13 captured failures all read 0 parked"
+(no logs on branch); the 11/150 old-test figure (my runs: 4/150 then 0/150,
+unattributed); x86_64 Linux / CI (no PR, so no CI has run); Linux-arm.

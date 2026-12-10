@@ -5566,7 +5566,11 @@ mod tls_tests {
         let b = scripted_pool("b", &[], tx);
         let conn = failover_conn(vec![a, b]);
 
-        let err = conn.connect_first("4user").expect_err("both pools reject");
+        let mut result = Ok(());
+        let lines = capture_log(|| result = conn.connect_first("4user"));
+        let err = result.expect_err("both pools reject");
+        let switches = lines.iter().filter(|l| l.starts_with("Switching from pool")).count();
+        assert_eq!(switches, 1, "a to b only, none after the last pool: {lines:?}");
 
         assert!(err.starts_with("Login failed:"), "{err}");
         assert_eq!(contacted(&rx, 2), ["a", "b"]);
@@ -5617,6 +5621,21 @@ mod tls_tests {
 
         assert_eq!(contacted(&rx, 7), ["a"; 7], "four failures, never three in a row");
         assert_eq!(conn.current_pool(), a);
+    }
+
+    /// The default setup: no backups, so there is nothing to switch to.
+    #[test]
+    fn a_single_pool_that_keeps_failing_is_retried_and_never_logs_a_switch() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ok, fail) = (Reply::Ok(None), Reply::Fail);
+        let a = scripted_pool("a", &[ok, fail, fail, fail, fail, ok], tx);
+        let conn = failover_conn(vec![a]);
+        conn.connect_first("4user").expect("login");
+
+        let lines = capture_log(|| assert!(conn.reconnect()));
+
+        assert_eq!(contacted(&rx, 6), ["a"; 6]);
+        assert!(!lines.iter().any(|l| l.starts_with("Switching")), "{lines:?}");
     }
 
     /// B's login reply carries no job, so a job still present afterwards could

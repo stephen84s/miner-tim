@@ -736,6 +736,9 @@ impl PoolConnection {
             self.check_pool(pool)
                 .map_err(|e| format!("Connection failed: {}", e))?;
         }
+        if self.pools.len() > 1 {
+            log::info!("Failover order: {}", self.pools.join(", "));
+        }
         let mut last_error = "no pool configured".to_string();
         for (i, pool) in self.pools.iter().enumerate() {
             self.pool_index.store(i, Ordering::SeqCst);
@@ -5594,6 +5597,36 @@ mod tls_tests {
         assert!(err.starts_with("Login failed:"), "{err}");
         assert_eq!(contacted(&rx, 2), ["a", "b"]);
         assert!(rx.try_recv().is_err(), "one attempt per pool at startup");
+    }
+
+    #[test]
+    fn startup_logs_the_failover_order_once_when_there_are_backups() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let a = scripted_pool("a", &[Reply::Ok(None)], tx.clone());
+        let b = scripted_pool("b", &[], tx.clone());
+        let c = scripted_pool("c", &[], tx);
+        let mut conn = failover_conn(vec![a.clone(), b.clone(), c.clone()]);
+        conn.set_worker_identity(WorkerIdentity {
+            pass: Some(USER_PASS.into()),
+            rig_id: Some(USER_RIG.into()),
+        });
+
+        let lines = capture_log(|| conn.connect_first("4user").expect("login"));
+
+        let order: Vec<&String> =
+            lines.iter().filter(|l| l.starts_with("Failover order")).collect();
+        assert_eq!(order, [&format!("Failover order: {a}, {b}, {c}")], "{lines:?}");
+    }
+
+    #[test]
+    fn startup_logs_no_failover_order_without_backups() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let a = scripted_pool("a", &[Reply::Ok(None)], tx);
+        let conn = failover_conn(vec![a]);
+
+        let lines = capture_log(|| conn.connect_first("4user").expect("login"));
+
+        assert!(!lines.iter().any(|l| l.starts_with("Failover order")), "{lines:?}");
     }
 
     /// Through the real `receiver_loop`: the primary drops mid-session.

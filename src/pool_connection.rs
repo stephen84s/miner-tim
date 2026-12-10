@@ -775,11 +775,19 @@ impl PoolConnection {
         let next = (self.pool_index.load(Ordering::SeqCst) + 1) % self.pools.len();
         self.pool_index.store(next, Ordering::SeqCst);
         self.failed_attempts.store(0, Ordering::SeqCst);
+        // A pool that rejects only the donation wallet would otherwise look
+        // like a pool that is down. Same test of ownership as `login()`.
+        let wallet = self.wallet.lock().map(|w| w.clone()).unwrap_or_default();
+        let own_wallet = self
+            .user_wallet
+            .lock()
+            .is_ok_and(|user| !user.is_empty() && *user == wallet);
         log::warn!(
-            "Switching from pool {} to {} after {} consecutive failed attempts",
+            "Switching from pool {} to {} after {} consecutive failed attempts{}",
             from,
             self.current_pool(),
-            failures
+            failures,
+            if own_wallet { "" } else { " during a donation login" }
         );
     }
 
@@ -5716,6 +5724,7 @@ mod tls_tests {
                 1,
                 "{lines:?}"
             );
+            assert!(!lines.iter().any(|l| l.contains("donation login")), "{lines:?}");
             assert!(conn.get_work().is_none(), "a's job survived the switch");
             assert_eq!(conn.get_pending_shares(), 0);
             assert_eq!(conn.get_lost_shares(), 1);
@@ -5733,6 +5742,28 @@ mod tls_tests {
             conn.relogin_as("4donation").expect("relogin");
             let (name, login) = rx.recv_timeout(Duration::from_secs(5)).expect("relogin");
             assert_eq!((name, login["params"]["login"].as_str()), ("b", Some("4donation")));
+        });
+    }
+
+    /// A pool that rejects the donation wallet is switched away from; the
+    /// log must say the failures were donation logins.
+    #[test]
+    fn a_switch_during_a_donation_login_says_so() {
+        run_within(Duration::from_secs(30), || {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let a = scripted_pool("a", &[Reply::Ok(None)], tx.clone());
+            let b = scripted_pool("b", &[Reply::Ok(None)], tx);
+            let conn = failover_conn(vec![a, b]);
+            conn.connect_first("4user").expect("login");
+            conn.relogin_as(crate::donate::AUTHOR_ADDRESS)
+                .expect_err("a rejects the donation login");
+
+            let lines = capture_log(|| assert!(conn.reconnect()));
+
+            let switches: Vec<&String> =
+                lines.iter().filter(|l| l.starts_with("Switching from pool")).collect();
+            assert_eq!(switches.len(), 1, "{lines:?}");
+            assert!(switches[0].ends_with("during a donation login"), "{switches:?}");
         });
     }
 

@@ -126,6 +126,7 @@ pub struct Miner {
     verify_shares: bool,
     /// The login `pass` and rig-id for the user's own logins (#73).
     identity: WorkerIdentity,
+    backup_pools: Vec<String>,
     pool_connection: Option<Arc<PoolConnection>>,
     workers: Vec<JoinHandle<()>>,
     thread_count: u32,
@@ -143,6 +144,7 @@ impl Miner {
             native_loop: true,
             verify_shares: true,
             identity: WorkerIdentity::default(),
+            backup_pools: Vec::new(),
             pool_connection: None,
             workers: Vec::new(),
             thread_count: 2,
@@ -181,6 +183,12 @@ impl Miner {
         self.identity = identity;
     }
 
+    /// Pools to fail over to, in order, after the one given to
+    /// [`Miner::initialize`]. Must be called before it.
+    pub fn set_backup_pools(&mut self, pools: Vec<String>) {
+        self.backup_pools = pools;
+    }
+
     pub fn initialize(
         &mut self,
         pool: &str,
@@ -211,19 +219,22 @@ impl Miner {
 
         let mut connection = PoolConnection::with_tls_pins(donate_level, tls_fingerprint);
         connection.set_worker_identity(self.identity.clone());
+        let mut pools = vec![pool.to_string()];
+        pools.extend(self.backup_pools.iter().cloned());
+        connection.set_pools(pools);
         let connection = Arc::new(connection);
-        connection.connect(pool).map_err(|e| format!("Connection failed: {}", e))?;
-        connection.login(wallet).map_err(|e| format!("Login failed: {}", e))?;
+        connection.connect_first(wallet)?;
         connection.start_receiver();
 
         connection.reset_share_counters();
+        let in_use = connection.current_pool();
         self.pool_connection = Some(connection);
         self.total_hashes.store(0, Ordering::SeqCst);
         self.hashrate_bits.store(0, Ordering::SeqCst);
 
         log::info!(
             "Miner initialized: pool={}, threads={}",
-            pool,
+            in_use,
             self.thread_count
         );
         Ok(())
@@ -1759,5 +1770,34 @@ mod worker_identity_tests {
         let request: serde_json::Value = serde_json::from_str(&line).expect("JSON");
         assert_eq!(request["params"]["pass"], "s3cret-pass");
         assert_eq!(request["params"]["rigid"], "attic-rig");
+    }
+
+    #[test]
+    fn initialize_fails_over_to_a_backup_when_the_primary_is_down() {
+        // Bound then dropped: nothing is listening there.
+        let dead = TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .unwrap()
+            .to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let backup = listener.local_addr().unwrap().to_string();
+        thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(sock.try_clone().expect("clone"))
+                .read_line(&mut line)
+                .expect("a login request line");
+            let _ = sock.write_all(
+                b"{\"id\":1,\"result\":{\"id\":\"sess\",\"status\":\"OK\"}}\n",
+            );
+            thread::sleep(Duration::from_secs(2));
+        });
+
+        let mut miner = Miner::new(Arc::new(AtomicBool::new(false)));
+        miner.set_backup_pools(vec![backup]);
+        miner
+            .initialize(&dead, "4user", 1, crate::donate::DEFAULT_DONATE_LEVEL, None)
+            .expect("the backup accepts the login");
     }
 }

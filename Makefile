@@ -24,6 +24,10 @@ TLS_FINGERPRINT ?=
 # them with $(value), which keeps a literal "$" from being expanded by make.
 PASS ?=
 RIG_ID ?=
+# BACKUP_POOLS unset by default: no failover. Comma-separated pool addresses.
+# `run` hands it to the binary as MINERTIM_BACKUP_POOLS, single-quoted for the
+# shell. Unset, it leaves an exported MINERTIM_BACKUP_POOLS alone.
+BACKUP_POOLS ?=
 # PASS and RIG_ID are generic names: ignore ones inherited from the shell, or an
 # unrelated exported PASS would be sent to the pool as the login password.
 # Set them in mining.conf or on the make command line.
@@ -67,7 +71,7 @@ run: build
 ifndef WALLET
 	$(error WALLET is required. Usage: make run POOL=host:port WALLET=your_address THREADS=N)
 endif
-	$(if $(value PASS),@MINERTIM_PASS=$(call shell-quote,PASS) ,)./target/release/minertim $(POOL) $(WALLET) $(THREADS) $(if $(DONATE_LEVEL),--donate-level $(DONATE_LEVEL),) $(if $(NATIVE_LOOP),--native-loop $(NATIVE_LOOP),) $(if $(VERIFY_SHARES),--verify-shares $(VERIFY_SHARES),) $(if $(TLS_FINGERPRINT),--tls-fingerprint $(TLS_FINGERPRINT),) $(if $(value RIG_ID),--rig-id $(call shell-quote,RIG_ID),)
+	$(if $(value PASS),@MINERTIM_PASS=$(call shell-quote,PASS) ,)$(if $(value BACKUP_POOLS),MINERTIM_BACKUP_POOLS=$(call shell-quote,BACKUP_POOLS) ,)./target/release/minertim $(POOL) $(WALLET) $(THREADS) $(if $(DONATE_LEVEL),--donate-level $(DONATE_LEVEL),) $(if $(NATIVE_LOOP),--native-loop $(NATIVE_LOOP),) $(if $(VERIFY_SHARES),--verify-shares $(VERIFY_SHARES),) $(if $(TLS_FINGERPRINT),--tls-fingerprint $(TLS_FINGERPRINT),) $(if $(value RIG_ID),--rig-id $(call shell-quote,RIG_ID),)
 
 bench:
 	cargo bench

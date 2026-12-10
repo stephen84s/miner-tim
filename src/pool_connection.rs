@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -61,6 +61,9 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
 const POOL_SILENCE_TIMEOUT: Duration = Duration::from_secs(3 * KEEPALIVE_INTERVAL.as_secs());
 /// Delay between reconnection attempts.
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
+/// Consecutive failed connect+login attempts in `reconnect()` on one pool
+/// before moving to the next one (#72). Only matters with backup pools.
+const FAILOVER_AFTER: u32 = 3;
 
 /// Longest a donation rotation waits for outstanding submissions to be answered (#32).
 /// 8x the largest reply latency observed live (641ms, LIVE7H run, median 306ms).
@@ -514,6 +517,17 @@ pub struct PoolConnection {
     /// reset with `nicehash_ext` so it prints once per login, not per job.
     nicehash_logged: AtomicBool,
     address: Mutex<String>,
+    /// The primary pool followed by the backups (#72). Empty unless
+    /// `set_pools` was called, in which case `address` is the only pool.
+    pools: Vec<String>,
+    /// Which entry of `pools` is in use. Moves only on failure: there is no
+    /// probing back to the primary.
+    pool_index: AtomicUsize,
+    /// Failed connect+login attempts on the current pool since the last
+    /// successful login.
+    failed_attempts: AtomicU32,
+    /// `RECONNECT_DELAY` in milliseconds; tests shorten it.
+    reconnect_delay_ms: AtomicU64,
     /// The wallet currently logged in with — may be the user's or, during a
     /// donation slice, the author's or XMRig's address.
     wallet: Mutex<String>,
@@ -642,6 +656,10 @@ impl PoolConnection {
             nicehash_ext: AtomicBool::new(false),
             nicehash_logged: AtomicBool::new(false),
             address: Mutex::new(String::new()),
+            pools: Vec::new(),
+            pool_index: AtomicUsize::new(0),
+            failed_attempts: AtomicU32::new(0),
+            reconnect_delay_ms: AtomicU64::new(RECONNECT_DELAY.as_millis() as u64),
             wallet: Mutex::new(String::new()),
             user_wallet: Mutex::new(String::new()),
             identity: WorkerIdentity::default(),
@@ -667,19 +685,26 @@ impl PoolConnection {
         self.identity = identity;
     }
 
-    pub fn connect(&self, address: &str) -> Result<(), String> {
-        log::info!("Connecting to pool: {}", address);
+    /// Set the primary pool and its backups, in failover order (#72). The
+    /// wallet, pass, rig-id and TLS pins are shared by all of them. Takes
+    /// `&mut self`, so it happens before the connection is shared.
+    pub fn set_pools(&mut self, pools: Vec<String>) {
+        self.pools = pools;
+    }
 
-        // Resolved first, so a malformed scheme fails before anything else and
-        // the pin guard below sees the TLS mode the connection will really use.
+    /// The pool in use: where `reconnect()` goes next.
+    pub fn current_pool(&self) -> String {
+        match self.pools.get(self.pool_index.load(Ordering::SeqCst)) {
+            Some(pool) => pool.clone(),
+            None => self.address.lock().map(|a| a.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// Resolve a pool argument and refuse it if a pin is configured but the
+    /// connection would be plaintext.
+    fn check_pool(&self, address: &str) -> Result<(String, bool), String> {
         let (endpoint, tls) = resolve_endpoint(address)?;
-        let guessed = !address.contains("://");
 
-        // Checked before the socket is opened: this reads only `address`, and
-        // sitting behind `TcpStream::connect` made the test for it depend on a
-        // third party's routing — 75 s when one A record blackholes, and a
-        // *failure* rather than a skip with no route at all.
-        //
         // A pin is a security decision. Connecting in plaintext while the log
         // reports a pin would leave the operator believing the pool is
         // authenticated when nothing is: worse than not offering pinning at
@@ -698,6 +723,74 @@ impl PoolConnection {
                  If it does not, remove the pin — there is no certificate to pin.",
             ));
         }
+        Ok((endpoint, tls))
+    }
+
+    /// The startup connect and login: one attempt per pool, in order, from
+    /// the primary. Every pool is checked first, so a bad scheme or a pin
+    /// with a plaintext backup is refused before anything is contacted rather
+    /// than counting as a failed pool.
+    pub fn connect_first(&self, wallet: &str) -> Result<(), String> {
+        for pool in &self.pools {
+            self.check_pool(pool)
+                .map_err(|e| format!("Connection failed: {}", e))?;
+        }
+        let mut last_error = "no pool configured".to_string();
+        for (i, pool) in self.pools.iter().enumerate() {
+            self.pool_index.store(i, Ordering::SeqCst);
+            let attempt = self
+                .connect(pool)
+                .map_err(|e| format!("Connection failed: {}", e))
+                .and_then(|()| {
+                    self.login(wallet).map_err(|e| format!("Login failed: {}", e))
+                });
+            match attempt {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    *self.stream.lock() = None;
+                    self.connected.store(false, Ordering::SeqCst);
+                    if let Some(next) = self.pools.get(i + 1) {
+                        log::warn!("Switching from pool {} to {}: {}", pool, next, e);
+                    }
+                    last_error = e;
+                }
+            }
+        }
+        Err(last_error)
+    }
+
+    /// Count a failed reconnect attempt, and after `FAILOVER_AFTER` of them
+    /// move to the next pool, wrapping around. The caller has already torn
+    /// the session down, so nothing from the old pool carries over.
+    fn note_failed_attempt(&self) {
+        let failures = self.failed_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        if failures < FAILOVER_AFTER || self.pools.len() < 2 {
+            return;
+        }
+        let from = self.current_pool();
+        let next = (self.pool_index.load(Ordering::SeqCst) + 1) % self.pools.len();
+        self.pool_index.store(next, Ordering::SeqCst);
+        self.failed_attempts.store(0, Ordering::SeqCst);
+        log::warn!(
+            "Switching from pool {} to {} after {} consecutive failed attempts",
+            from,
+            self.current_pool(),
+            failures
+        );
+    }
+
+    pub fn connect(&self, address: &str) -> Result<(), String> {
+        log::info!("Connecting to pool: {}", address);
+
+        // Resolved first, so a malformed scheme fails before anything else and
+        // the pin guard sees the TLS mode the connection will really use.
+        //
+        // Checked before the socket is opened: this reads only `address`, and
+        // sitting behind `TcpStream::connect` made the test for it depend on a
+        // third party's routing — 75 s when one A record blackholes, and a
+        // *failure* rather than a skip with no route at all.
+        let (endpoint, tls) = self.check_pool(address)?;
+        let guessed = !address.contains("://");
 
         let tcp_stream = TcpStream::connect(endpoint.as_str())
             .map_err(|e| format!("TCP connect failed: {}", e))?;
@@ -836,6 +929,7 @@ impl PoolConnection {
                     *current = Some(Arc::new(job));
                 }
             }
+            self.failed_attempts.store(0, Ordering::SeqCst);
             Ok(())
         } else {
             Err("Unexpected login response".into())
@@ -1258,7 +1352,8 @@ impl PoolConnection {
     }
 
     /// Tear down the current stream and retry connect + login until it
-    /// succeeds. Returns false if we don't have enough info to reconnect.
+    /// succeeds, moving through the pool list as attempts fail
+    /// (`note_failed_attempt`). Returns false if we don't have enough info to reconnect.
     fn reconnect(&self) -> bool {
         self.connected.store(false, Ordering::SeqCst);
         // Clear the job so workers idle (get_work() -> None) instead of mining and
@@ -1279,15 +1374,16 @@ impl PoolConnection {
         // than left pending forever against a stream that no longer exists.
         self.drain_pending_shares();
 
-        let address = self.address.lock().map(|a| a.clone()).unwrap_or_default();
         let wallet = self.wallet.lock().map(|w| w.clone()).unwrap_or_default();
-        if address.is_empty() || wallet.is_empty() {
+        if self.current_pool().is_empty() || wallet.is_empty() {
             log::error!("Cannot reconnect: no pool address/wallet recorded");
             return false;
         }
 
         loop {
-            thread::sleep(RECONNECT_DELAY);
+            let delay = Duration::from_millis(self.reconnect_delay_ms.load(Ordering::Relaxed));
+            thread::sleep(delay);
+            let address = self.current_pool();
             log::info!("Reconnecting to {}...", address);
             match self.connect(&address).and_then(|_| self.login(&wallet)) {
                 Ok(()) => {
@@ -1300,8 +1396,9 @@ impl PoolConnection {
                     log::warn!(
                         "Reconnect failed: {} (retrying in {}s)",
                         e,
-                        RECONNECT_DELAY.as_secs()
+                        delay.as_secs()
                     );
+                    self.note_failed_attempt();
                 }
             }
         }
@@ -5340,5 +5437,283 @@ mod tls_tests {
         let job = conn.get_work().expect("the pushed job must be installed");
         assert_eq!(job.job_id, "pushed");
         assert_eq!(job.generation, 7);
+    }
+
+    // --- GitHub #72: failover pool list ---
+
+    /// What a scripted pool does with one connection.
+    #[derive(Clone, Copy)]
+    enum Reply {
+        /// Reject the login.
+        Fail,
+        /// Accept the login and hold the connection, with this job id if any.
+        Ok(Option<&'static str>),
+        /// Accept the login, then close the connection.
+        OkThenClose,
+    }
+
+    type PoolEvents = std::sync::mpsc::Receiver<(&'static str, Value)>;
+
+    /// A pool that follows `script`, one entry per accepted connection, and
+    /// rejects every login after the script runs out. Each line it receives is
+    /// forwarded as `(name, line)` *before* it is answered, so the order on a
+    /// channel shared by two pools is the order the client contacted them in.
+    fn scripted_pool(
+        name: &'static str,
+        script: &[Reply],
+        tx: std::sync::mpsc::Sender<(&'static str, Value)>,
+    ) -> String {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap().to_string();
+        let script = script.to_vec();
+        thread::spawn(move || {
+            for (n, incoming) in listener.incoming().enumerate() {
+                let Ok(sock) = incoming else { return };
+                let reply = script.get(n).copied().unwrap_or(Reply::Fail);
+                let tx = tx.clone();
+                thread::spawn(move || {
+                    let mut writer = sock.try_clone().expect("clone for write");
+                    for line in BufReader::new(sock).lines() {
+                        let Ok(line) = line else { return };
+                        let v: Value = serde_json::from_str(&line).expect("valid JSON-RPC");
+                        let (id, is_login) = (v["id"].clone(), v["method"] == "login");
+                        if tx.send((name, v)).is_err() {
+                            return;
+                        }
+                        if !is_login {
+                            continue;
+                        }
+                        let mut answer = match reply {
+                            Reply::Fail => serde_json::json!({
+                                "id": id, "result": null, "error": {"message": "no"},
+                            }),
+                            _ => serde_json::json!({
+                                "id": id, "error": null,
+                                "result": {"id": format!("sess-{name}"), "status": "OK"},
+                            }),
+                        };
+                        if let Reply::Ok(Some(job_id)) = reply {
+                            answer["result"]["job"] = serde_json::json!({
+                                "blob": "0f0f", "target": "ffffffff",
+                                "job_id": job_id, "seed_hash": "abcd",
+                            });
+                        }
+                        let _ = writer.write_all(format!("{answer}\n").as_bytes());
+                        if matches!(reply, Reply::Fail | Reply::OkThenClose) {
+                            let _ = writer.shutdown(std::net::Shutdown::Both);
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    fn failover_conn(pools: Vec<String>) -> PoolConnection {
+        let mut conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+        conn.set_pools(pools);
+        conn.reconnect_delay_ms.store(10, Ordering::SeqCst);
+        conn
+    }
+
+    /// The names of the next `count` pools to receive a line.
+    fn contacted(rx: &PoolEvents, count: usize) -> Vec<&'static str> {
+        (0..count)
+            .map(|i| {
+                rx.recv_timeout(Duration::from_secs(10))
+                    .unwrap_or_else(|_| panic!("only {i} of {count} expected attempts arrived"))
+                    .0
+            })
+            .collect()
+    }
+
+    /// `reconnect()` has no retry bound, so a test of it must not call it on
+    /// its own thread: a broken failover would hang instead of failing.
+    fn reconnect_within(conn: &Arc<PoolConnection>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = conn.clone();
+        thread::spawn(move || tx.send(worker.reconnect()));
+        let reconnected = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("reconnect() should have found a pool within 10s");
+        assert!(reconnected);
+    }
+
+    #[test]
+    fn startup_tries_each_backup_once_and_stops_at_the_first_success() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a = scripted_pool("a", &[], tx.clone());
+        let b = scripted_pool("b", &[Reply::Ok(Some("b-job"))], tx.clone());
+        let c = scripted_pool("c", &[], tx);
+        let conn = failover_conn(vec![a, b.clone(), c]);
+
+        conn.connect_first("4user").expect("the backup accepts the login");
+
+        assert_eq!(contacted(&rx, 2), ["a", "b"]);
+        assert!(rx.try_recv().is_err(), "nothing past the pool that accepted");
+        assert_eq!(conn.current_pool(), b);
+        assert_eq!(conn.get_work().expect("b's job").job_id, "b-job");
+    }
+
+    #[test]
+    fn startup_gives_up_after_every_pool_has_failed_once() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a = scripted_pool("a", &[], tx.clone());
+        let b = scripted_pool("b", &[], tx);
+        let conn = failover_conn(vec![a, b]);
+
+        let err = conn.connect_first("4user").expect_err("both pools reject");
+
+        assert!(err.starts_with("Login failed:"), "{err}");
+        assert_eq!(contacted(&rx, 2), ["a", "b"]);
+        assert!(rx.try_recv().is_err(), "one attempt per pool at startup");
+    }
+
+    /// Through the real `receiver_loop`: the primary drops mid-session.
+    #[test]
+    fn a_mid_session_failure_moves_to_the_backup_after_three_attempts_not_before() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a = scripted_pool("a", &[Reply::OkThenClose], tx.clone());
+        let b = scripted_pool("b", &[Reply::Ok(Some("b-job"))], tx);
+        let conn = Arc::new(failover_conn(vec![a, b]));
+        conn.connect_first("4user").expect("the primary accepts the first login");
+
+        let worker = conn.clone();
+        thread::spawn(move || worker.receiver_loop());
+
+        assert_eq!(contacted(&rx, 5), ["a", "a", "a", "a", "b"]);
+    }
+
+    #[test]
+    fn failover_wraps_from_the_last_pool_back_to_the_first() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ok = Reply::Ok(None);
+        let a = scripted_pool("a", &[ok, Reply::Fail, Reply::Fail, Reply::Fail, ok], tx.clone());
+        let b = scripted_pool("b", &[], tx);
+        let conn = Arc::new(failover_conn(vec![a.clone(), b]));
+        conn.connect_first("4user").expect("login");
+
+        reconnect_within(&conn);
+
+        assert_eq!(contacted(&rx, 8), ["a", "a", "a", "a", "b", "b", "b", "a"]);
+        assert_eq!(conn.current_pool(), a);
+    }
+
+    #[test]
+    fn a_successful_login_resets_the_failure_count() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ok, fail) = (Reply::Ok(None), Reply::Fail);
+        let a = scripted_pool("a", &[ok, fail, fail, ok, fail, fail, ok], tx.clone());
+        let b = scripted_pool("b", &[ok], tx);
+        let conn = Arc::new(failover_conn(vec![a.clone(), b]));
+        conn.connect_first("4user").expect("login");
+
+        reconnect_within(&conn);
+        reconnect_within(&conn);
+
+        assert_eq!(contacted(&rx, 7), ["a"; 7], "four failures, never three in a row");
+        assert_eq!(conn.current_pool(), a);
+    }
+
+    /// B's login reply carries no job, so a job still present afterwards could
+    /// only be A's.
+    #[test]
+    fn no_job_or_share_from_one_pool_reaches_the_next() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a = scripted_pool("a", &[Reply::Ok(Some("a-job"))], tx.clone());
+        let b = scripted_pool("b", &[Reply::Ok(None), Reply::Ok(None)], tx);
+        let conn = Arc::new(failover_conn(vec![a, b.clone()]));
+        conn.connect_first("4user").expect("login");
+        let job = conn.get_work().expect("a's job");
+        conn.submit_share(&job.job_id, "00000000", "ab", job.generation)
+            .expect("written to a");
+        assert_eq!(conn.get_pending_shares(), 1);
+
+        // A answers no more logins: three failures, then B.
+        let lines = capture_log(|| assert!(conn.reconnect()));
+
+        assert_eq!(contacted(&rx, 6), ["a", "a", "a", "a", "a", "b"]);
+        assert_eq!(
+            lines.iter().filter(|l| l.starts_with("Switching from pool")).count(),
+            1,
+            "{lines:?}"
+        );
+        assert!(conn.get_work().is_none(), "a's job survived the switch");
+        assert_eq!(conn.get_pending_shares(), 0);
+        assert_eq!(conn.get_lost_shares(), 1);
+        assert_eq!(*conn.session_id.lock().unwrap(), "sess-b");
+
+        let err = conn
+            .submit_share(&job.job_id, "00000000", "ab", job.generation)
+            .expect_err("a share hashed on a's job");
+        assert!(err.starts_with("Stale job"), "{err}");
+        conn.send_message("keepalived", serde_json::json!({})).expect("send");
+        let (name, next) = rx.recv_timeout(Duration::from_secs(5)).expect("a line at b");
+        assert_eq!((name, next["method"].as_str()), ("b", Some("keepalived")));
+
+        // A donation relogin goes to the pool in use, not the primary.
+        conn.relogin_as("4donation").expect("relogin");
+        let (name, login) = rx.recv_timeout(Duration::from_secs(5)).expect("relogin");
+        assert_eq!((name, login["params"]["login"].as_str()), ("b", Some("4donation")));
+    }
+
+    /// An `Err` alone would not show the up-front check works: the per-pool
+    /// guard in `connect()` fails the plaintext backup eventually anyway. So
+    /// assert that neither listener was contacted.
+    #[test]
+    fn a_pin_with_a_plaintext_backup_is_refused_before_anything_is_contacted() {
+        use std::net::TcpListener;
+
+        let listeners: Vec<TcpListener> = (0..2)
+            .map(|_| {
+                let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+                l.set_nonblocking(true).unwrap();
+                l
+            })
+            .collect();
+        let addrs: Vec<String> =
+            listeners.iter().map(|l| l.local_addr().unwrap().to_string()).collect();
+        let mut conn = PoolConnection::with_tls_pins(5, Some(vec![[0xab; 32]]));
+        conn.set_worker_identity(WorkerIdentity {
+            pass: Some(USER_PASS.into()),
+            rig_id: Some(USER_RIG.into()),
+        });
+        conn.set_pools(vec![
+            format!("{SCHEME_SSL}{}", addrs[0]),
+            format!("{SCHEME_TCP}{}", addrs[1]),
+        ]);
+
+        let err = conn.connect_first("4user").expect_err("plaintext backup with a pin");
+
+        assert!(err.contains("pinned") && err.contains(&addrs[1]), "{err}");
+        assert!(!err.contains(USER_PASS) && !err.contains(USER_RIG), "{err}");
+        for l in &listeners {
+            let contact = l.accept().map(|_| ()).map_err(|e| e.kind());
+            assert_eq!(contact, Err(ErrorKind::WouldBlock), "a pool was contacted");
+        }
+    }
+
+    #[test]
+    fn a_pin_with_only_tls_pools_passes_the_pool_check() {
+        let conn = PoolConnection::with_tls_pins(5, Some(vec![[0xab; 32]]));
+        for pool in ["stratum+ssl://a.example:1000", "b.example:443"] {
+            conn.check_pool(pool).expect("a TLS pool with a pin");
+        }
+    }
+
+    #[test]
+    fn a_backup_with_a_bad_scheme_is_refused_at_startup() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a = scripted_pool("a", &[Reply::Ok(None)], tx);
+        let conn = failover_conn(vec![a, "http://b.example:80".to_string()]);
+
+        let err = conn.connect_first("4user").expect_err("bad backup scheme");
+
+        assert!(err.contains("unsupported pool scheme"), "{err}");
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 }

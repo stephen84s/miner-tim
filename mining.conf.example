@@ -13,6 +13,15 @@
 # A pool with an ordinary certificate needs no extra configuration.
 POOL=pool.supportxmr.com:443
 WALLET=YOUR_WALLET_ADDRESS_HERE
+# BACKUP_POOLS: pools to fail over to, comma-separated, written like POOL.
+# After 3 failed reconnects in a row the miner moves to the next one, wrapping
+# around from the last back to POOL, and stays there until that one fails too.
+# At startup each pool is tried once. Wallet, PASS, RIG_ID and TLS_FINGERPRINT
+# are shared by all of them: a pin must cover every pool's certificate, and
+# with a pin set every pool must use TLS.
+# Example: BACKUP_POOLS=stratum+ssl://pool.hashvault.pro:443,stratum+tcp://127.0.0.1:3333
+# Equivalent to `--backup-pool` (repeated), or MINERTIM_BACKUP_POOLS.
+BACKUP_POOLS=
 # THREADS: leave unset to auto-detect performance cores.
 THREADS=
 # DONATE_LEVEL: percent of mining time donated (default 5, minimum 1), split

@@ -430,12 +430,12 @@
 
 ## Current task
 
-**NET-16 — Configurable login pass and rig id (#73).**
-Completed. The login sends `pass` (default `"x"`) and `rigid` (when set), from `--pass` /
-`--rig-id`, `MINERTIM_PASS` / `MINERTIM_RIG_ID`, or `PASS` / `RIG_ID` in `mining.conf`
-through `make run`. Only the user's own wallet logins carry them. Not established: a live
-pool using either field, Linux, and CI, which has not run (no pull request yet). See
-[`tasks/NET-16.md`](tasks/NET-16.md).
+**MEM-02 — Free the previous seed's dataset before building the next (#69).**
+Completed. On a seed change the old 2 GiB dataset is dropped before the new one is built.
+Issue #69 stays open: its acceptance criterion (a measured peak-RSS reduction across a seed
+change) is not met. The one pair of measurements taken was under heavy load. Not established:
+the reduction on an idle host, live seed rotation against a pool, x86_64, and CI. See
+[`tasks/MEM-02.md`](tasks/MEM-02.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

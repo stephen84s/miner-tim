@@ -430,8 +430,8 @@
 
 ## Current task
 
-**NET-17 — Fail over to backup pools after repeated reconnect failures (#72).**
-Completed. After 3 consecutive failed reconnects the miner moves to the next backup pool, wrapping; it does not probe back to the primary. Not established: a live pool failover, a pinned-TLS failover, failover speed (no connect timeout), CI, which has not run on this branch, and `make run` in CI. See [`tasks/NET-17.md`](tasks/NET-17.md).
+**CI-05 — Ignore make-run keys inherited from the shell, and quote their values (#93).**
+Completed. `make run` ignores each `mining.conf` key that arrives from the environment, warns naming it, and stops if `make -e` replaces a conf value; `PASS` and `RIG_ID` pass literally. Not established: GNU make 4.x, a live run, and CI (no job runs `make run`). See [`tasks/CI-05.md`](tasks/CI-05.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

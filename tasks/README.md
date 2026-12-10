@@ -74,3 +74,4 @@ Newest last.
 - **[NET-16](NET-16.md)** — Configurable login pass and rig id; `-` in the pool/wallet position refused (#73). *(Completed)*
 - **[MEM-03](MEM-03.md)** — A stale job no longer evicts the current dataset (#90). *(Completed)*
 - **[NET-17](NET-17.md)** — Fail over to backup pools after three failed reconnects (#72). *(Completed)*
+- **[CI-05](CI-05.md)** — Make-run keys inherited from the shell are ignored, and their values quoted (#93). *(Completed)*

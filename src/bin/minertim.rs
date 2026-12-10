@@ -645,7 +645,7 @@ fn parse_switch_with(
         // leaves an empty argument. (Unquoted, the token vanishes entirely and
         // hits the warned bare-flag arm below.) `NATIVE_LOOP=` in mining.conf
         // does NOT reach here — that is a Makefile variable, and
-        // `$(if $(NATIVE_LOOP),...)` suppresses the flag altogether.
+        // the `run` target emits no flag for an unset or blank key.
         //
         // Returning `None` here is only safe because both call sites below
         // preserve any previously resolved value with `.or(value)`. Without

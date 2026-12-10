@@ -9370,3 +9370,60 @@ Lead's predictions, sealed before the reviews, graded as the lead reported them:
 **Review (Opus, ci-reviewer, round 1): changes requested; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET17_CI.md`, final commit `054ed87` (`git show 054ed87:REVIEW_NET17_CI.md`; the branch copy is removed before merge). Missed, found later: none known at merge.
 
 Lead check of the `89a9581` Makefile fix (`make -n run`): an inherited `BACKUP_POOLS` produced no `MINERTIM_BACKUP_POOLS` under plain make, `-e` and `MAKEFLAGS=e`; the command-line value was still passed; a `$(shell ...)` value did not execute.
+
+### CI-05 (2026-12-11): Ignore make-run keys inherited from the shell, and quote their values (#93)
+
+**Request / Goal**
+
+GitHub #93. `env POOL=evil:1 make run` mined to `evil:1`: a shell variable overrode the value the user had in `mining.conf`. Goal: a key that `make run` reads from `mining.conf` is ignored when it arrives from the environment, and the values that reach the binary are quoted in the recipe.
+
+**Behaviour changes**
+
+- The keys `run` reads from `mining.conf` are listed in `CONF_KEYS` (`Makefile:40`): `POOL WALLET THREADS DONATE_LEVEL NATIVE_LOOP VERIFY_SHARES TLS_FINGERPRINT PASS RIG_ID BACKUP_POOLS`. When one of them has origin `environment` (including `environment override`, which is `make -e`), the Makefile resets it with an `override` assignment (`Makefile:44`). The reset value is `pool.supportxmr.com:443` for `POOL` and empty for every other key. The reset values are written literally, not looked up, so a `$(k)_DEFAULT` from the environment cannot stand in for the key.
+- An inherited key with a non-blank value produces a make warning that names it: `ignoring ... from the environment: set them in mining.conf or on the make command line` (`Makefile:55`). An inherited blank value is reset silently.
+- If `make -e` makes an environment value replace a key that `mining.conf` sets, `run` stops with an error before the recipe runs (`Makefile:55`, text: `make -e replaced ... run without -e`).
+- Values reaching the binary: `PASS` and `RIG_ID` are read with `$(value)` and passed exactly as written, single-quoted for the shell (`Makefile:50`). The other keys are expanded by make as before (so `POOL = $(HOST):443` still works), stripped, and lose one surrounding pair of single or double quotes (`Makefile:51-52`), then are single-quoted for the shell.
+- Behaviour change for users: a key exported in the shell no longer applies. The lead reports that the README and `mining.conf.example` never documented that usage; this was not re-checked here. `NATIVE_LOOP=off` and the other switches must now be in `mining.conf` or on the make command line.
+- `src/bin/minertim.rs:648`: a comment only. It said `$(if $(NATIVE_LOOP),...)` suppresses the flag; it now says the `run` target emits no flag for an unset or blank key. No code changed.
+
+**Files Changed**
+
+From `git diff --numstat origin/main...HEAD`, with `REVIEW_CI05.md` excluded (the reviewer ledger, removed from the branch before merge). Two files, 28 insertions and 20 deletions:
+
+- `Makefile`: 27 insertions, 19 deletions. The guard block is at lines 40-55 and the `run` target starts at line 83.
+- `src/bin/minertim.rs`: 1 insertion, 1 deletion (line 648, comment only).
+
+Commits on the branch, from `git log origin/main..HEAD`, oldest first: `faf4bbb` (first version, now superseded), `db648ea`, `6a8ce00`, `bb26a64`, `57e03f5` (reviewer ledger commits, `REVIEW_CI05.md`), and `555f3d1` (the final version: the reviewer's tested patch as applied by the lead, plus the comment fix in `src/bin/minertim.rs`). This entry adds `AUDIT.md`, `tasks/CI-05.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`.
+
+**Verification Performed**
+
+Observed by the lead, as reported. The scribe did not re-run any of these.
+
+- The lead's `make -n` matrix on the final version. Inherited values were ignored under plain make, `make -e` and `MAKEFLAGS=e`, with the warning. Command-line and `mining.conf` values passed through. Quoted, `$(HOST)` and inline-comment forms passed. `make -e` replacing a `mining.conf` value errored. `CONF_KEYS=` on the command line under `-e` did not disable the guard. The make version the matrix ran under is not recorded in the brief.
+- The reviewer ran about 30 cases against `main`, the branch and the patch, with cargo and the binary stubbed, and break-tested the `override` piece. The break-test outcome is in the ledger at `57e03f5` and is not summarised here.
+
+**Findings (review round 1)**
+
+The review was of the first version, `faf4bbb` (the ledger's header reads `faf4bbb vs origin/main`). Ledger `REVIEW_CI05.md`:
+
+- F1 (major, fixed in `555f3d1`): quoted values reached the binary with their quotes. Numeric keys were then silently ignored.
+- F2 (major, fixed in `555f3d1`): `$(...)` references stopped expanding.
+- F3 (minor, fixed): a `*_DEFAULT` environment variable was a hole for `WALLET` (`WALLET_DEFAULT`). Fixed by writing the reset values literally.
+- F4 (minor, fixed): `make -e` was not guarded. Fixed by `override` and the `run-checks` error.
+- F5 (minor, now warns): inherited keys were dropped silently. They now produce a warning.
+- F6 (nit, pre-existing pattern, not changed): `+=` in `mining.conf` on an inherited key keeps the environment value.
+- F7 (nit, out of scope, not changed): definitions carried in `MAKEFLAGS` count as command line.
+- F8 (stale text, fixed): the comment in `src/bin/minertim.rs` described the old `$(if $(NATIVE_LOOP),...)` behaviour. Fixed at line 648.
+
+**Review (Opus, ci-reviewer, round 1): changes requested; 0 blocker, 2 major; 0 false positives.**
+
+Ledger `REVIEW_CI05.md`, final commit `57e03f5` (`git show 57e03f5:REVIEW_CI05.md`; the branch copy is removed before merge). The patched version `555f3d1` was not re-reviewed. Missed later: none recorded. The lead recorded no sealed predictions for this review.
+
+**Not Established**
+
+- GNU make 4.x. The make version used for the lead's matrix is not recorded.
+- A live run of the binary with these arguments. No live run was made; the binary was stubbed in the review.
+- Whether any CI job exercises `make run`. None does, so CI shows nothing about this change either way.
+- `make run POOL=` passes an empty first argument to the binary.
+- An unbalanced quote passes through to the binary unchanged.
+- That the patched version `555f3d1` is correct beyond the lead's matrix and the reviewer's cases; it has not been reviewed.

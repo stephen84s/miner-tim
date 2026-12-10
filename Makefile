@@ -28,24 +28,31 @@ RIG_ID ?=
 # `run` hands it to the binary as MINERTIM_BACKUP_POOLS, single-quoted for the
 # shell. Unset, it leaves an exported MINERTIM_BACKUP_POOLS alone.
 BACKUP_POOLS ?=
-# PASS and RIG_ID are generic names: ignore ones inherited from the shell, or an
-# unrelated exported PASS would be sent to the pool as the login password.
-# Set them in mining.conf or on the make command line.
-# "environment%" also matches "environment override" (make -e). unexport stops
-# make expanding these values while building a recipe's environment.
-ifneq ($(filter environment%,$(origin PASS)),)
-override PASS :=
-endif
-ifneq ($(filter environment%,$(origin RIG_ID)),)
-override RIG_ID :=
-endif
-# BACKUP_POOLS likewise: an inherited one would redirect mining at failover,
-# and an exported one has "$(...)" expanded by make.
-ifneq ($(filter environment%,$(origin BACKUP_POOLS)),)
-override BACKUP_POOLS :=
-endif
-unexport PASS RIG_ID BACKUP_POOLS
-shell-quote = '$(subst ','\'',$(value $(1)))'
+# Every key above is read from mining.conf or the make command line only. One
+# inherited from the shell is ignored: an unrelated exported PASS would be sent
+# as the login password, and an exported POOL or WALLET would redirect mining.
+# The reset value is written literally, never looked up: a $(k)_DEFAULT read
+# from the environment must not stand in for the key it replaces. Everything
+# here is `override` so that make -e, under which the environment beats every
+# plain assignment, cannot replace the guard itself; `run` refuses to start if
+# -e did replace a key. unexport stops make expanding these values while
+# building a recipe's environment.
+override CONF_KEYS := POOL WALLET THREADS DONATE_LEVEL NATIVE_LOOP VERIFY_SHARES \
+                      TLS_FINGERPRINT PASS RIG_ID BACKUP_POOLS
+override CONF_FROM_ENV := $(strip $(foreach k,$(CONF_KEYS),$(if $(filter environment%,$(origin $(k))),$(if $(strip $(value $(k))),$(k)))))
+override CONF_BY_E := $(strip $(foreach k,$(CONF_KEYS),$(if $(findstring environment override,$(origin $(k))),$(k))))
+$(foreach k,$(CONF_KEYS),$(if $(filter environment%,$(origin $(k))),$(eval override $(k) := $(if $(filter POOL,$(k)),pool.supportxmr.com:443))))
+unexport $(CONF_KEYS)
+# `run` single-quotes every value for the shell. PASS and RIG_ID are free text,
+# read with $(value) and passed exactly as written. The other keys are expanded
+# by make as before (so `POOL = $(HOST):443` keeps working), stripped, and lose
+# one surrounding pair of quotes, which the shell used to remove.
+override shell-quote = '$(subst ','\'',$(value $(1)))'
+override conf-val = $(patsubst "%",%,$(patsubst '%',%,$(strip $($(1)))))
+override conf-word = '$(subst ','\'',$(call conf-val,$(1)))'
+override set = $(call conf-val,$(1))
+override opt = $(if $(call set,$(1)),$(2) $(call conf-word,$(1)),)
+override run-checks = $(if $(CONF_BY_E),$(error make -e replaced $(CONF_BY_E) from mining.conf with the environment; run without -e))$(if $(CONF_FROM_ENV),$(warning ignoring $(CONF_FROM_ENV) from the environment: set them in mining.conf or on the make command line))
 
 VERSION   := $(shell grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
 DIST_NAME := minertim-$(VERSION)-macos-arm64
@@ -74,10 +81,11 @@ build:
 
 # The PASS prefix must stay first in the recipe line: its "@" hides the line.
 run: build
+	$(run-checks)
 ifndef WALLET
 	$(error WALLET is required. Usage: make run POOL=host:port WALLET=your_address THREADS=N)
 endif
-	$(if $(value PASS),@MINERTIM_PASS=$(call shell-quote,PASS) ,)$(if $(value BACKUP_POOLS),MINERTIM_BACKUP_POOLS=$(call shell-quote,BACKUP_POOLS) ,)./target/release/minertim $(POOL) $(WALLET) $(THREADS) $(if $(DONATE_LEVEL),--donate-level $(DONATE_LEVEL),) $(if $(NATIVE_LOOP),--native-loop $(NATIVE_LOOP),) $(if $(VERIFY_SHARES),--verify-shares $(VERIFY_SHARES),) $(if $(TLS_FINGERPRINT),--tls-fingerprint $(TLS_FINGERPRINT),) $(if $(value RIG_ID),--rig-id $(call shell-quote,RIG_ID),)
+	$(if $(value PASS),@MINERTIM_PASS=$(call shell-quote,PASS) ,)$(if $(call set,BACKUP_POOLS),MINERTIM_BACKUP_POOLS=$(call conf-word,BACKUP_POOLS) ,)./target/release/minertim $(call conf-word,POOL) $(call conf-word,WALLET) $(if $(call set,THREADS),$(call conf-word,THREADS),) $(call opt,DONATE_LEVEL,--donate-level) $(call opt,NATIVE_LOOP,--native-loop) $(call opt,VERIFY_SHARES,--verify-shares) $(call opt,TLS_FINGERPRINT,--tls-fingerprint) $(if $(value RIG_ID),--rig-id $(call shell-quote,RIG_ID),)
 
 bench:
 	cargo bench

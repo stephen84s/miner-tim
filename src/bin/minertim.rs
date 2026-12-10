@@ -19,7 +19,7 @@ fn main() {
         eprintln!();
         eprintln!("Usage: {} <pool:port|stratum+tcp://pool:port|stratum+ssl://pool:port> <wallet> [threads] [--donate-level N] [--native-loop on|off]", args[0]);
         eprintln!("       {:width$}  [--verify-shares on|off] [--tls-fingerprint <sha256-hex>[,<sha256-hex>...]]", "", width = args[0].len());
-        eprintln!("       {:width$}  [--pass <s>] [--rig-id <s>]", "", width = args[0].len());
+        eprintln!("       {:width$}  [--pass <s>] [--rig-id <s>] [--backup-pool <addr>]...", "", width = args[0].len());
         eprintln!();
         eprintln!("Examples:");
         eprintln!("  {} monerohash.com:9999 4...address 4", args[0]);
@@ -46,6 +46,12 @@ fn main() {
         eprintln!("  --rig-id <s>      Rig identifier sent at login (default: not sent).");
         eprintln!("                    Also MINERTIM_RIG_ID. Neither is sent during donation time.");
         eprintln!("                    An empty value is ignored with a warning.");
+        eprintln!("  --backup-pool <addr>  Pool to fail over to, written like <pool:port>. Repeat it");
+        eprintln!("                    for several, in order. After 3 failed reconnects in a row");
+        eprintln!("                    the miner moves to the next pool, wrapping around, and");
+        eprintln!("                    stays there until it fails too. At startup each is tried");
+        eprintln!("                    once. Wallet, pass, rig-id and pins are shared. Also");
+        eprintln!("                    MINERTIM_BACKUP_POOLS (comma-separated; flags replace it).");
         eprintln!("  --tls-fingerprint <sha256-hex>[,<sha256-hex>...]");
         eprintln!("                    Pin the pool's TLS certificate by its SHA-256 fingerprint,");
         eprintln!("                    64 hex characters (colons optional). Also settable via");
@@ -112,6 +118,16 @@ fn main() {
     let native_loop = parse_native_loop(&args);
     let verify_shares = parse_verify_shares(&args);
     let identity = parse_worker_identity(&args);
+    let backup_pools = match parse_backup_pools_with(
+        &args,
+        std::env::var("MINERTIM_BACKUP_POOLS").ok().as_deref(),
+    ) {
+        Ok(pools) => pools,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
 
     let mining_active = Arc::new(AtomicBool::new(false));
 
@@ -138,6 +154,7 @@ fn main() {
     miner.set_native_loop(native_loop);
     miner.set_verify_shares(verify_shares);
     miner.set_worker_identity(identity);
+    miner.set_backup_pools(backup_pools);
     // `native_requested_here` is still only one of the guard's four terms — the
     // other three are not knowable in `main`. That is fine for a warning whose
     // point is that the operator switched off their own safety net: it errs
@@ -403,6 +420,59 @@ fn parse_text_with(
         i += 1;
     }
     value
+}
+
+/// Parse every `--backup-pool <addr>` or `--backup-pool=<addr>`, in order.
+/// With no usable flag, the comma-separated `MINERTIM_BACKUP_POOLS` applies;
+/// flags replace it rather than adding to it.
+///
+/// The messages never repeat an argument that starts with `-`: it may be a
+/// `--pass=...` that was meant to follow a pool address.
+fn parse_backup_pools_with(
+    args: &[String],
+    env_value: Option<&str>,
+) -> Result<Vec<String>, String> {
+    const EMPTY: &str = "warning: --backup-pool given no address - ignoring it.";
+    let mut flags = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let value = if let Some(v) = args[i].strip_prefix("--backup-pool=") {
+            Some(v)
+        } else if args[i] == "--backup-pool" {
+            i += 1;
+            Some(args.get(i).map_or("", String::as_str))
+        } else {
+            None
+        };
+        if let Some(v) = value {
+            let v = v.trim();
+            if v.starts_with('-') {
+                return Err("Usage error: --backup-pool needs a pool address, not an \
+                            option. See --help."
+                    .to_string());
+            }
+            if v.is_empty() {
+                eprintln!("{EMPTY}");
+            } else {
+                flags.push(v.to_string());
+            }
+        }
+        i += 1;
+    }
+    if !flags.is_empty() {
+        return Ok(flags);
+    }
+
+    let Some(list) = env_value.filter(|v| !v.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    list.split(',')
+        .enumerate()
+        .map(|(i, entry)| match entry.trim() {
+            "" => Err(format!("MINERTIM_BACKUP_POOLS: entry {} is empty", i + 1)),
+            entry => Ok(entry.to_string()),
+        })
+        .collect()
 }
 
 /// Parse `--tls-fingerprint <hex>[,<hex>...]`, falling back to `MINERTIM_TLS_FINGERPRINT`.
@@ -733,6 +803,58 @@ mod tests {
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    // --- --backup-pool ---------------------------------------------------
+
+    #[test]
+    fn backup_pool_flags_are_collected_in_order_in_both_forms() {
+        let args = argv(&["--backup-pool", "b:1", "--backup-pool=c:2", "--backup-pool", "d:3"]);
+        assert_eq!(
+            parse_backup_pools_with(&args, None),
+            Ok(vec!["b:1".to_string(), "c:2".to_string(), "d:3".to_string()])
+        );
+    }
+
+    #[test]
+    fn backup_pools_env_is_split_on_commas_and_flags_replace_it() {
+        let env = Some("b:1, c:2");
+        assert_eq!(
+            parse_backup_pools_with(&argv(&[]), env),
+            Ok(vec!["b:1".to_string(), "c:2".to_string()])
+        );
+        assert_eq!(
+            parse_backup_pools_with(&argv(&["--backup-pool", "d:3"]), env),
+            Ok(vec!["d:3".to_string()])
+        );
+    }
+
+    #[test]
+    fn an_empty_backup_pool_flag_does_not_erase_the_env_list() {
+        for args in [argv(&["--backup-pool="]), argv(&["--backup-pool"])] {
+            assert_eq!(
+                parse_backup_pools_with(&args, Some("b:1")),
+                Ok(vec!["b:1".to_string()])
+            );
+        }
+        assert_eq!(parse_backup_pools_with(&argv(&[]), Some("  ")), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn an_empty_entry_in_the_backup_pools_env_is_an_error() {
+        let err = parse_backup_pools_with(&argv(&[]), Some("b:1,,c:2")).unwrap_err();
+        assert!(err.contains("entry 2"), "{err}");
+    }
+
+    #[test]
+    fn an_option_after_backup_pool_is_refused_without_being_echoed() {
+        for args in [
+            argv(&["--backup-pool", "--pass=hunter2"]),
+            argv(&["--backup-pool=--pass=hunter2"]),
+        ] {
+            let err = parse_backup_pools_with(&args, None).unwrap_err();
+            assert!(!err.contains("hunter2"), "{err}");
+        }
     }
 
     #[test]

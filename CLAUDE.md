@@ -430,9 +430,8 @@
 
 ## Current task
 
-**MEM-03 — A stale job no longer evicts the current dataset (#90).**
-Completed. A stale request neither evicts nor builds: `get_or_generate_dataset` checks the seed against the pool's current job on a miss, under the cache lock, and returns `None`. Not established:
-the worker loop end to end, live seed rotation, x86_64, CI, and a full suite after the last commit. A doc comment is orphaned by the follow-up commit `9b9188b`; see the entry. See [`tasks/MEM-03.md`](tasks/MEM-03.md).
+**NET-17 — Fail over to backup pools after repeated reconnect failures (#72).**
+Completed. After 3 consecutive failed reconnects the miner moves to the next backup pool, wrapping; it does not probe back to the primary. Not established: a live pool failover, a pinned-TLS failover, failover speed (no connect timeout), CI, which has not run on this branch, and `make run` in CI. See [`tasks/NET-17.md`](tasks/NET-17.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

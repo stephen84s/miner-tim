@@ -9282,3 +9282,91 @@ Inferred, not observed:
 **Review (Opus, pr-reviewer with model override, round 1): mergeable; 0 blocker, 0 major; 0 false positives.**
 
 Ledger `REVIEW_MEM03.md`, commits `ab940ac` (start), `8774032` (break-tests and F1-F3), `3aca89c` (concurrency notes, mutants, verdict) and `8e6d9b9` (M6, orphan check, conditional verdict). The final ledger commit is `8e6d9b9` (`git show 8e6d9b9:REVIEW_MEM03.md`; the branch copy is removed before merge). The ledger's verdict is mergeable conditional on a PR with green CI, plus this entry and the task file. Missed later: none recorded by the ledger. The doc-comment orphan described above was introduced by `9b9188b`, after that review.
+
+### NET-17 (2026-12-11): Fail over to backup pools after repeated reconnect failures (#72)
+
+**Request / Goal**
+
+GitHub #72. The miner had one pool. If it went down, the miner kept retrying it and never tried another. Goal: accept a list of backup pools and move to the next one after repeated failures, without probing back to the primary.
+
+**Behaviour changes**
+
+- Backup pools come from a repeatable `--backup-pool` flag, `MINERTIM_BACKUP_POOLS`, or `BACKUP_POOLS` in `mining.conf` through `make run`.
+- After 3 consecutive failed reconnect attempts the miner moves to the next pool in the list, wrapping from the last back to the first. A successful connection resets the count.
+- At startup each pool is tried once, in order.
+- The miner does not probe back to the primary while it is on a backup.
+- Wallet, pass, rig id and TLS pins are the same for every pool. A pin combined with any plaintext pool in the list is refused at startup.
+- Startup logs a `Failover order:` line listing the pools.
+- A switch that follows a donation login is logged with a warning that says so. The donation login can drive a failover; see Findings.
+- Makefile: `BACKUP_POOLS` is passed to the binary shell-quoted. An inherited `BACKUP_POOLS` from the environment is dropped and not exported, including under `make -e` and `MAKEFLAGS=e`.
+- `README.md` and `mining.conf.example` are changed (21 and 9 lines); this entry does not record their content.
+
+**Files Changed**
+
+From `git diff --numstat origin/main...HEAD`, with both reviewer ledgers excluded (`REVIEW_NET17.md` and `REVIEW_NET17_CI.md` are removed before merge). Six files, 705 insertions and 22 deletions:
+
+- `Makefile`: 12 insertions, 2 deletions.
+- `README.md`: 21 insertions.
+- `mining.conf.example`: 9 insertions.
+- `src/bin/minertim.rs`: 123 insertions, 1 deletion.
+- `src/miner.rs`: 43 insertions, 3 deletions.
+- `src/pool_connection.rs`: 497 insertions, 16 deletions.
+
+This entry adds `AUDIT.md`, `tasks/NET-17.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`.
+
+Commits on the branch, from `git log origin/main..HEAD`: `9c25cb6` (failover), `1e9c887` (switch lines logged only for real switches), `89a9581` (Makefile: CI review F1 to F3), `d82be3c` (startup order line, review F1), `87d76e6` (doc comment, review F2), `467522c` (bounded inline-reconnect tests, review F4), `ae65201` (donation-login note in the switch line, review F3), `34cc3b5` (merge of `origin/main`). Reviewer ledger commits: `REVIEW_NET17.md`, from `2074cca` to `c08f129`, the final one; `REVIEW_NET17_CI.md`, from `ec1cf4b` to `054ed87`, the final one.
+
+**Verification Performed**
+
+Observed by the lead, as reported. The scribe did not re-run these:
+
+- After merging `origin/main`: `lib` 269 passed, 4 ignored; `bin` 30 passed; `tests/cli.rs` 2 passed; `cargo clippy --all-targets` clean.
+- The two hang-prone tests are bounded by `run_within` at 30 s.
+
+Break-tests, as reported:
+
+- Implementer: 16 mutations, each failed its test. The mutant run found 2 gaps, now covered. After the fix round, all breaks were caught and the mutant run caught 23 of 23.
+- Opus reviewer: 11 mutations, all killed.
+
+**Findings**
+
+pr-reviewer ledger (Opus, round 1, `REVIEW_NET17.md`):
+
+- F1, minor, fixed in `d82be3c`: the backup list was never logged at startup. Now logged as `Failover order:`.
+- F2, nit, fixed in `87d76e6`: a doc comment on `pools` was backwards.
+- F3, minor, behaviour unchanged, log wording fixed in `ae65201`: a donation login can drive a failover. The switch warning now says when the switch follows a donation login.
+- F4, minor, fixed in `467522c`: two tests hang rather than fail. Both are now bounded by `run_within` at 30 s.
+- F5, process: no audit entry or task file yet. This entry and `tasks/NET-17.md` answer that.
+
+ci-reviewer ledger (Opus, round 1, `REVIEW_NET17_CI.md`, on the Makefile hunk):
+
+- F1, medium, fixed in `89a9581`: `BACKUP_POOLS` was exported, so make expanded `$(shell ...)` from `mining.conf`. Now passed shell-quoted. No make dry run is recorded for `89a9581`; not re-run here.
+- F2, minor, fixed in `89a9581`: an inherited value was used. Now dropped.
+- F3, nit, recipe prefix order: addressed by a comment.
+
+Lead's predictions, sealed before the reviews, graded as the lead reported them:
+
+- Cross-pool leak: watched for; none found.
+- Slow failover without a connect timeout: matched the limit recorded under Not Established.
+- Donation interplay: possible medium; found, graded minor (pr-reviewer F3).
+- Pin across pools being surprising: not separately graded.
+- Makefile missing `override` and `unexport`: likely medium; matched ci-reviewer F1.
+
+**Not Established**
+
+- A live pool failover. No failover was run against a real pool.
+- A failover with a pinned TLS connection.
+- Failover speed. `TcpStream::connect` has no timeout, so a blackholed pool fails over slowly. Not measured.
+- A pool that accepts the login and then drops the connection never triggers a failover.
+- A failed donation relogin does not count toward the 3. The reconnect that follows runs with the donation wallet.
+- If every pool rejects the donation address, the miner cycles through them.
+- GNU make 4.x. Not tested.
+- No CI job runs `make run`.
+- CI has not run on this branch.
+- Older Makefile keys: follow-up filed as #93.
+
+**Review (Opus, pr-reviewer with model override, round 1): mergeable; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET17.md`, final commit `c08f129` (`git show c08f129:REVIEW_NET17.md`; the branch copy is removed before merge). Missed, found later: none known at merge.
+
+**Review (Opus, ci-reviewer, round 1): changes requested; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET17_CI.md`, final commit `054ed87` (`git show 054ed87:REVIEW_NET17_CI.md`; the branch copy is removed before merge). Missed, found later: none known at merge.
+
+Lead check of the `89a9581` Makefile fix (`make -n run`): an inherited `BACKUP_POOLS` produced no `MINERTIM_BACKUP_POOLS` under plain make, `-e` and `MAKEFLAGS=e`; the command-line value was still passed; a `$(shell ...)` value did not execute.

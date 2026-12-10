@@ -38,6 +38,7 @@ VERIFY_SHARES=           # blank = on
 TLS_FINGERPRINT=         # blank = verify the pool's certificate normally
 PASS=                    # blank = "x"; many pools read it as the worker name
 RIG_ID=                  # blank = not sent
+BACKUP_POOLS=            # blank = no failover
 ```
 
 `PASS` and `RIG_ID` (or `--pass` / `--rig-id`) let you tell several machines
@@ -66,6 +67,26 @@ Or run the built binary directly:
 ```bash
 ./target/release/minertim pool.supportxmr.com:443 <wallet> 12
 ```
+
+### Backup pools
+
+If your pool goes down, the miner can move to another one. List them in
+`mining.conf`, comma-separated, or repeat `--backup-pool` on the command line
+(flags replace `MINERTIM_BACKUP_POOLS`):
+
+```ini
+BACKUP_POOLS=stratum+ssl://pool.hashvault.pro:443,stratum+tcp://127.0.0.1:3333
+```
+
+After 3 failed reconnects in a row the miner moves to the next pool in the list,
+and from the last back to the first. It stays on a backup until that one fails;
+it does not go back to check on the primary. At startup each pool is tried once.
+A pool that accepts the login and then keeps dropping the connection does not
+count as failing.
+
+The wallet, `PASS`, `RIG_ID` and `TLS_FINGERPRINT` are the same for every pool.
+With a pin set, the list of fingerprints has to cover every pool's certificate,
+and every pool has to use TLS.
 
 ### Connecting securely to a pool
 

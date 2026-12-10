@@ -103,3 +103,46 @@ with `PASS`): under `-e` with the env var set, the guard also blanks a
 - `POOL` (and `WALLET`, `THREADS`, …) inherited from the environment are used:
   `env POOL=evil:1 make run` mines on `evil:1`. Already listed in NET-16 as
   "recipe values unquoted"; the environment-origin aspect is worth its own task.
+
+## Patch (tested, not applied)
+
+`/private/tmp/claude-501/s/898787134428/scratchpad/net17-makefile.patch`
+(applies cleanly to the branch Makefile at `1e9c887`). It adds `BACKUP_POOLS` to
+the `environment%` guard and to `unexport`, rewrites the "generic names" comment
+to cover it, and adds a comment that the `PASS` prefix must stay first.
+
+```make
+ifneq ($(filter environment%,$(origin BACKUP_POOLS)),)
+override BACKUP_POOLS :=
+endif
+unexport PASS RIG_ID BACKUP_POOLS
+```
+
+The full matrix was rerun on the patched copy:
+- env, `-e` and `MAKEFLAGS=e` now give `MINERTIM_BACKUP_POOLS` unset.
+- Command-line `$(shell …)` no longer prints `PWNED`.
+- `mining.conf` `$(shell …)` with env exported no longer prints `CONF-SHELL`.
+- `BACKUP_POOLS` no longer leaks into the child env.
+- These are unchanged: command line (incl. quotes, spaces, `$HOME` literal), `mining.conf` (literal `$$`), conf plus env without `-e` (conf wins), env plus command line (command line wins), exported `MINERTIM_BACKUP_POOLS` pass-through, `PASS` echo suppression, env `PASS` dropped.
+- `make -n -f <patched> run` from the worktree prints the expected `cargo build` and run lines.
+- Nit: under `-e` with an env value, the guard also blanks a `mining.conf` value. `PASS` already does the same, and it fails safe.
+
+Each half of the patch is load-bearing, shown by mutating the patched copy:
+- **Guard removed**: env, `-e` and `MAKEFLAGS=e` all go back to `env:1`.
+- **`BACKUP_POOLS` dropped from `unexport`**: command-line `$(shell …)` prints `PWNED` again.
+- **F3 mutation** (the two `$(if)` prefixes swapped, on the original): `make run PASS=secret BACKUP_POOLS=a:1` echoes `MINERTIM_BACKUP_POOLS='a:1' @MINERTIM_PASS='secret' …`, so the password is printed. The recipe then fails with `/bin/sh: @MINERTIM_PASS=secret: command not found`, Error 127.
+
+## Could not verify
+
+- GNU Make 4.x: only `/usr/bin/make` 3.81 was available (no `gmake`).
+- Real binary behaviour: a stub stood in for `minertim`. The Rust parse of the
+  env list is the other reviewer's scope.
+- No CI exercises any of this.
+
+## Verdict
+
+**Not mergeable as is, on the Makefile hunk: F1 (Medium) needs the `unexport`.**
+It reintroduces NET-16 CI F2, which was rated Medium and fixed in `27fc247`.
+F2 (Minor) is the lead's policy call. I recommend the guard: it costs nothing,
+and no documented route depends on an inherited `BACKUP_POOLS`. F3 is a nit.
+With the patch above applied, the hunk is fine.

@@ -57,7 +57,9 @@ byte-identical.
 ### F3 (Low) — a misordered `--pass=…` becomes the wallet and is printed unredacted
 Positionals are fixed at `args[1]`/`args[2]`; nothing rejects a wallet beginning
 with `-`. `minertim pool --pass=s3cret 4wallet` logs in with
-`"login":"--pass=s3cret"` and pass "x". The redaction covers only `params.pass`, so
+`"login":"--pass=s3cret"` (and, because `parse_text_with` scans every arg, also
+`"pass":"s3cret"`, which is redacted). The space form `--pass s3cret` makes the wallet
+`--pass` and leaks nothing; only the `=` form does. The redaction covers only `params.pass`, so
 the secret appears in `Pool send:` (debug), and a pool reply like
 `{"error":{"message":"Invalid address --pass=s3cret"}}` reaches stderr at the default
 level via `Failed to initialize: Login failed: Login error: {…}`. User error against

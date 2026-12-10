@@ -8975,3 +8975,74 @@ Lead's sealed predictions: the shared-emitter blind spot was confirmed. The doc 
 - `./scripts/mutants.sh` was not run on this change. `cargo-mutants` does not generate the TEST-02 mutation (lead's statement, not re-checked here).
 - The timing figures are one sample each, and the release pair (170 s switched, 196 s baseline) is not established as noise.
 - The share verifier compares two users of `emit_body` (LIVE-01). That is out of scope here, and the same shared-emitter blind spot may apply there.
+
+### MEM-02 (2026-12-10): Free the previous seed's dataset before building the next; #69 stays open
+
+**Request / Goal**
+
+GitHub #69. During a seed change every worker kept the old 2 GiB dataset alive while the new one was built. The change drops the old references before the new dataset is built. Issue #69's acceptance criterion is a measured peak-RSS reduction across a seed change. That criterion is **not met**, so #69 stays open. The evidence below is one pair of runs under heavy load, which is recorded but does not close the issue.
+
+Naming: the implementation commit `41cde5e` and the review ledger commits carry `MEM-01` in their subjects. `MEM-01` was already taken by the completed test-suite peak-RSS task (`tasks/MEM-01.md`, GitLab #7), so this work is recorded as `MEM-02` (review F5). The commit subjects are history and are not rewritten.
+
+**Files Changed**
+
+From `git diff --numstat origin/main...HEAD`, with `REVIEW_MEM01.md` excluded (the reviewer ledger, deleted before merge):
+
+- `src/miner.rs`: 459 insertions, 44 deletions.
+- `src/randomx/dataset.rs`: 2 insertions, 2 deletions.
+
+The branch diff before this entry was those two files plus `REVIEW_MEM01.md` (+231). This entry adds `AUDIT.md`, `tasks/MEM-02.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`.
+
+Commits on the branch, oldest first: `41cde5e` (the change, implementer Opus, subject `MEM-01`); `0b7cac4`, `1acc652`, `7aac9ec`, `4bf23cc` (reviewer ledger, `REVIEW_MEM01.md`; the final ledger commit is `4bf23cc`); `75604df` (lead, MEM-02 subject, review F2 and F6).
+
+**Behaviour changes**
+
+- `rotate_to_seed` (`src/miner.rs:933-964`, lifted out of `worker_loop`) drops the mining VM and calls `ShareVerifier::release` (`src/miner.rs:474-477`) before it takes the cache mutex. It then builds the new VM with `new_full` (it was `reinit`), rekeys it and arms it. `set_native_loop` now applies to every new VM.
+- `get_or_generate_dataset` (`src/miner.rs:992-1006`) takes the old dataset out of the cache slot and frees it on the building thread through `free_previous_dataset` (`src/miner.rs:1043-1067`). That function loops on `Arc::try_unwrap` for up to 5 s, waiting for stragglers still on the old job. After 5 s it warns and builds anyway.
+- The poisoned cache mutex is recovered. The slot is emptied before the build and written only after it, so a panicking build leaves `None` and the next worker rebuilds.
+- `75604df` (review F2): the rotation test, when native loop is off, also asserts `!uses_native_loop()` on the new VM (`src/miner.rs:1636-1641`). Before this, it checked only `native_loop_effective()`, which is false on every non-aarch64 target whatever the switch says, so on those targets the switch itself was not checked.
+- `75604df` (review F6): the stale doc comment at `src/randomx/dataset.rs:195-196` said `ShareVerifier`'s rotation test was the only consumer of the dummy dataset. It now says the dataset-rotation tests in `miner.rs` also use it.
+- New tests in `mod rotation_tests` (from `src/miner.rs:1425`): `the_old_dataset_is_freed_before_the_new_one_is_built`, `a_holder_that_never_releases_delays_the_build_but_does_not_block_it`, `a_panic_during_generation_leaves_the_other_workers_able_to_rotate` (`:1551-1581`) and `rotation_arms_the_verifier_from_the_new_vm_and_keeps_the_switch` (`:1614-1651`). They use `cheap_build` and lazily-zeroed datasets, so they run N real VMs and verifiers without the cost of real builds.
+- An `#[ignore]`d harness, `miner::rotation_tests::peak_rss_across_a_real_seed_change` (`src/miner.rs:1668-1669`), measures peak memory across a real seed change. It is the measurement the issue asks for, but it was not run as an acceptance measurement (see Verification).
+
+**Verification Performed**
+
+Observed, with the commands and results as reported by whoever ran them. The entry's author did not re-run any of these.
+
+- Ordering, lead-verified (the rotation test against the pre-change ordering, 5 of 5 runs per the `41cde5e` commit message): at the moment the new 2 GiB dataset was built, the old one had 13 strong references (1 cache slot, plus 3 per worker across 4 workers: mining VM, verifier `Arc`, verifier cached VM). After the change: 0 at that moment. This is an ordering fact, not an RSS measurement.
+- Memory, lead, one run of each arm under load average about 550 with swap in use, `/usr/bin/time -l`, the field "peak memory footprint": before 4,644,195,952 bytes; after 2,730,576,152 bytes. "Before" is the committed code with the release and take steps reverted in a scratch copy. The before run's maximum RSS was 1,808,351,232 bytes, below its footprint, so pages were compressed or swapped. The figures above are footprint, not maximum RSS. The reviewer did not reproduce them.
+- Implementer, before the lead's commit: `lib` 241 passed, 4 ignored; `bin` 22 passed; `cargo clippy` clean. The first full run had the #84 flake once.
+- Lead, after the review fixes in `75604df`: `miner::` 18 passed, 1 ignored; clippy clean. No full suite has been run since `75604df`.
+- Break-tests, implementer: B1 to B5 and the removal of `set_native_loop`, plus mutants: 8 caught, 3 unviable, 0 missed. The split between break-tests and mutants was not recorded.
+- Break-tests, reviewer, a to g: every one turned the tests red except g. Deleting `pipeline_ready = false` left all 18 miner tests green (F4).
+- Lead, on `75604df`: with `set_native_loop` commented out, the test fails. It fails at the assert that was already there on aarch64, so the new `uses_native_loop()` assert is not shown to fail on its own.
+- Reviewer, interleaving probe: a stale job evicts the current dataset, and a second copy is built (4 builds seen). This is F1.
+
+Inferred, not observed:
+
+- That the lower footprint comes from the ordering change. The ordering fact (13 strong references to 0) explains the mechanism. The footprint figures are from one pair of runs under load, and the attribution rests on the before arm being the committed code with those steps reverted.
+
+**Not Established**
+
+- The RSS reduction on an idle host, which #69's acceptance criterion needs.
+- Live seed rotation against a pool.
+- x86_64.
+- CI. CI has not been run for this change, as far as this entry records.
+- A full test suite run after `75604df`.
+- Behaviour of the 5 s backstop under a live pool. The unit test named `a_holder_that_never_releases_delays_the_build_but_does_not_block_it` covers the path with test datasets only.
+- That a second dataset is never resident. F1 shows two copies can be built when a stale job is present, so the claim is not unconditional. F1 is filed as GitHub #90.
+
+**Findings (review round 1, not all changed here)**
+
+- F1 (minor, pre-existing, not changed here): a stale job evicts the current dataset and a second copy is built. The probe saw 4 builds. Filed as GitHub #90.
+- F2 (changed in `75604df`): the rotation test checked only the effective flag, as described above.
+- F3 (nit, not changed here): each rotation re-maps the JIT memory, and the per-worker state line is printed once.
+- F4 (pre-existing, untested, not changed here): deleting `pipeline_ready = false` leaves all 18 miner tests green. That is correct today, because a seed change brings a new `Arc<Job>` that resets the flag.
+- F5 (task ID): the ID collision with `MEM-01`. Recorded as `MEM-02`.
+- F6 (changed in `75604df`): the stale doc comment in `dataset.rs`, as described above.
+- F7 (nit, not changed here): a build panic leaves one worker dead.
+- F8 (audit wording): applied in this entry.
+
+**Review (Opus, pr-reviewer with model override, round 1): mergeable; 0 blocker, 0 major; 0 false positives.**
+
+Ledger `REVIEW_MEM01.md`, final ledger commit `4bf23cc` (`git show 4bf23cc:REVIEW_MEM01.md`; the branch copy is removed before merge). The reviewer's own predictions P1 to P7 all came true. F2 and F7 were not predicted. The lead's sealed predictions: stale-seed thrash, matched as F1; the 5 s timeout, not a finding; JIT re-mapping, matched as F3; VM and seed pairing, not materialised; scratchpad re-preparation, materialised as F4 and correct today; mergeable, matched. False positives: 0. Missed later: none recorded.

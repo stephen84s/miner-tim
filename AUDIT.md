@@ -9046,3 +9046,93 @@ Inferred, not observed:
 **Review (Opus, pr-reviewer with model override, round 1): mergeable; 0 blocker, 0 major; 0 false positives.**
 
 Ledger `REVIEW_MEM01.md`, final ledger commit `4bf23cc` (`git show 4bf23cc:REVIEW_MEM01.md`; the branch copy is removed before merge). The reviewer's own predictions P1 to P7 all came true. F2 and F7 were not predicted. The lead's sealed predictions: stale-seed thrash, matched as F1; the 5 s timeout, not a finding; JIT re-mapping, matched as F3; VM and seed pairing, not materialised; scratchpad re-preparation, materialised as F4 and correct today; mergeable, matched. False positives: 0. Missed later: none recorded.
+
+### NET-16 (2026-12-10): Login pass and rig id, configurable (#73)
+
+**Request / Goal**
+
+Issue #73. Pools that take a worker password or a rig label need the login to carry them. The login had a fixed password of `x` and sent no rig id. Goal: let the user set both from the command line, the environment or `mining.conf` (through `make run`), and keep the password out of logs and, where practical, off argv.
+
+**Behaviour changes**
+
+- `--pass` and `--rig-id` flags; `MINERTIM_PASS` and `MINERTIM_RIG_ID` environment variables; `PASS` and `RIG_ID` in `mining.conf` through `make run`.
+- The login sends `params.pass` (default `"x"`) and `params.rigid`. `rigid` is omitted when no rig id is set. The field name is taken from xmrig v6.27.0 `Client.cpp` (lead-verified).
+- Only logins to the user's own wallet send the configured values. Donation logins send `"x"` and no rig id. Reconnects keep the configured values.
+- An empty value warns without echoing it and keeps the earlier setting.
+- A `-`-prefixed token in the pool or wallet position is a usage error (exit 2) that does not echo the value. Before the fix, `minertim --pass=s3cret host:port` logged `Connecting to --pass=s3cret` at INFO, and the wallet position sent the password as the login.
+- The send-log line redacts the rig id. It is now the request actually sent, re-serialised, so the log shows `"x"` as sent rather than hiding it.
+- Makefile: a `PASS` or `RIG_ID` inherited from the environment is dropped, including under `make -e` and `MAKEFLAGS=e`. A command-line value is shell-quoted in the recipe. The password reaches the binary as `MINERTIM_PASS` in the environment, not as `--pass` on argv.
+- `README.md` recommends `MINERTIM_PASS` over `--pass` for a real password. `mining.conf.example` documents `PASS` and `RIG_ID`.
+
+**Files Changed**
+
+From `git diff --stat origin/main...HEAD -- . ':!REVIEW_*.md'`, with both reviewer ledgers excluded (they are removed before merge). Seven files, 565 insertions and 18 deletions, one of them new:
+
+- `Makefile`: 20 lines changed.
+- `README.md`: 9 lines added.
+- `mining.conf.example`: 12 lines added.
+- `src/bin/minertim.rs`: 139 lines changed.
+- `src/miner.rs`: 62 lines changed.
+- `src/pool_connection.rs`: 285 lines changed.
+- `tests/cli.rs`: 56 lines added (new file, `A` in `--name-status`).
+
+This entry adds `AUDIT.md`, `tasks/NET-16.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`.
+
+Commits on the branch, oldest first: `a931b07` (implementation, Sonnet), `f5c365a` (Makefile, lead), `27fc247` (Makefile, lead, CI-review fixes), `9d0d03d` (Rust review fixes, Sonnet). Ledger commits: `REVIEW_NET16.md` (Rust), from `450a165` to `cc75f60`, the final one; `REVIEW_NET16_CI.md` (Makefile hunk), `44b326f`, the only commit touching that file.
+
+**Verification Performed**
+
+Observed, by the lead:
+
+- Makefile, with `/usr/bin/make` dry runs (`rtk` rewrites bare `make` output, so it was not used): an exported `PASS` in the environment, `make -e` and `MAKEFLAGS=e` are each dropped; a command-line value is quoted in the recipe; with `PASS` exported, `$(shell ...)` in `mining.conf` is not expanded.
+- Rust F3, against the fixed binary: the password was reproduced in both positions, the flags-first `--pass=…` and the wallet position, and neither now reaches the log or the login.
+- Final test results as reported by the lead: `lib` 245 passed, 3 ignored; `bin` 25 passed; `tests/cli.rs` 2 passed; `cargo clippy` clean.
+
+Break-tests, implementer (as reported): donation leak, restore dropped, miner wiring and empty value each had a mutation that turned a test red. Disabling the `-` rejection fails the `tests/cli.rs` test. Calling `msg.trim()` at the call site fails its test. Leaving the rig id unredacted fails its test. The mutant set `loggable_request|write_request` was caught 4 of 4.
+
+Break-tests, reviewer (Rust ledger, as reported): mutants M1 to M3 and M5 to M7 each turned a test red. M4, the call-site redaction, stayed green before F7 was addressed and is now covered by the capturing-logger test of the call site.
+
+**Findings**
+
+Rust review (Opus, round 1, `REVIEW_NET16.md`, reviewed at `27fc247`):
+
+- **F3, Medium, merge-blocking under the ledger's own wording.** `minertim --pass=…` misordered, with the password printed at the default INFO level, and sent as the login from the wallet position. Fixed in `9d0d03d`: usage error, exit 2, value not repeated, `tests/cli.rs` added.
+- **F1, Low.** The rig id was written to the debug log and a test pinned it. Fixed in `9d0d03d`: rig id redacted in the send log.
+- **F2, Low.** The redacted debug line was not the line sent and hid `"x"`. Fixed in `9d0d03d`: the logged line is the re-serialised request actually sent.
+- **F7, Low.** Test the call-site redaction. Fixed in `9d0d03d`: a capturing-logger test of the call site.
+- **F5, Info.** The password on argv was visible in `ps`. The Makefile half was fixed in `27fc247`; the README now recommends `MINERTIM_PASS`.
+- **F4, Info. Left.** A pool reply echoing the password is logged as received. This matters only if a pool echoes the password.
+- **F6, Low, process.** No task file, no AUDIT entry, no written predictions. This entry and `tasks/NET-16.md` answer the first two.
+
+CI review (Opus, round 1, `REVIEW_NET16_CI.md`, on the Makefile hunk at `f5c365a`):
+
+- **F1, Medium.** `make -e` and `MAKEFLAGS=e` bypassed the guard that drops an inherited `PASS`. Fixed in `27fc247`.
+- **F2, Medium.** With `PASS` exported, make expanded `$(shell ...)` from `mining.conf`. Fixed in `27fc247` (`filter environment%`, `override`, `unexport`).
+- **F5, Low/Info.** The password was on argv. Fixed in `27fc247`: passed to the binary as `MINERTIM_PASS`.
+- **F3, Low. Left.** A trailing backslash in `mining.conf` swallows the next line.
+- **F4, Low. Left.** A newline in `PASS` or `RIG_ID` fails the `sh` recipe. It fails safe.
+- **F6, Info. Left.** The child environment changed for every target.
+- **F7, Info. Left.** `make -n run` prints the password; `$$` is literal.
+- Out of scope, pre-existing: `POOL`, `WALLET` and the other recipe values are unquoted.
+
+Predictions graded (the lead's, sealed before the reviews):
+
+- Call-site redaction untested: matched (Rust F7, M4).
+- Password leak outside the call site: matched (Rust F3).
+- Donation-login detection harmless: matched.
+- Environment handling fine: not raised.
+- Shell quoting and make behaviour, and the `-e` gap: predicted as a nit, graded Medium. Under-predicted.
+- A `@` hiding the echoed line: not raised.
+
+**Not Established**
+
+- A live pool using `pass` or `rigid`. No pool was run with either.
+- Linux. CI has not run, and no pull request exists yet.
+- `ps` still shows the rig id when it is passed as `make run --rig-id`. Accepted: the rig id is a dashboard label.
+- Pool replies are logged as received (Rust F4). Not changed.
+- The `make -n run` password print (CI F7) and the trailing-backslash swallow (CI F3) are open.
+- The unquoted `POOL`, `WALLET` and other recipe values are pre-existing and out of scope.
+
+**Review (Opus, pr-reviewer with model override, round 1): changes requested; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET16.md`, final commit `cc75f60` (`git show cc75f60:REVIEW_NET16.md`; the branch copy is removed before merge). The ledger's one Medium, F3, is merge-blocking under its own wording; the verdict counts 0 blocker and 0 major because F3 is graded Medium. It was fixed in `9d0d03d`. The review was not repeated. Missed, found later: none reported by the lead.
+
+**Review (Opus, ci-reviewer, round 1): changes requested; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET16_CI.md`, commit `44b326f` (`git show 44b326f:REVIEW_NET16_CI.md`; the branch copy is removed before merge). F1 and F2 were graded Medium and fixed in `27fc247`. F3 to F7 were left. No second round was run; the fixes were checked by the break-tests and by the lead. Missed, found later: none reported by the lead.

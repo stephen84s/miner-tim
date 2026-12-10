@@ -27,13 +27,13 @@ No PR exists, so no CI has run on this branch; nothing here is CI evidence.
 
 | # | Item | State |
 |---|------|-------|
-| 1 | Correctness of the change | in progress |
-| 2 | Silent failure | pending |
-| 3 | Safety switches | pending |
-| 4 | Tests / break-tests | pending |
-| 5 | Resource use | pending |
-| 6 | Docs / audit accuracy | pending |
-| 7 | Concurrency | pending |
+| 1 | Correctness of the change | done: diff matches claims; F1 (pre-existing), F4 |
+| 2 | Silent failure | done: timeout warns; JIT failure logs; F3, F7 |
+| 3 | Safety switches | done: native_loop reaches every VM (d), arming re-derived (e); F2 CI gap |
+| 4 | Tests / break-tests | done: a-g; 6 of 7 caught locally, g uncaught; d uncaught in CI |
+| 5 | Resource use | done: old JIT munmapped before new mmap; no new allocation; F6 |
+| 6 | Docs / audit accuracy | done: F5, F6, F8 |
+| 7 | Concurrency | done: no deadlock found; stop() during wait OK; F1 interleaving |
 
 ## Break-tests (backup at scratchpad/miner.rs.orig, restored with cmp after each)
 
@@ -126,3 +126,100 @@ that nonce, and the verifier would withhold it if it met target. Today it is
 correct: a seed change always arrives on a new `Arc<Job>`, so line 667 resets, and
 line 725 is effectively an equivalent mutant. Not a defect in this diff. Record it
 as untested.
+
+### F5 (minor, process) — the task ID `MEM-01` is already taken
+
+`tasks/MEM-01.md`, `tasks/README.md:24` and `AUDIT.md:3196` already record MEM-01 as
+the completed "Test-suite peak RSS (GitLab #7)". The branch, its commit subject and
+the brief reuse that ID for issue #69. `grep MEM-01` will then mix two unrelated
+records, and CI-02's text cites "MEM-01" for the `RUST_TEST_THREADS=3` decision.
+Lead to renumber (MEM-02?) before the AUDIT entry or task file is written.
+
+### F6 (nit) — `RandomXDataset::zeroed_for_test`'s doc is now false
+
+dataset.rs:194 says "Its only consumer is `ShareVerifier`'s seed-rotation test". It
+now has a second consumer, `miner::rotation_tests::cheap_build`, which uses it as a
+stand-in for *both* seeds' datasets rather than as "a second dataset distinguishable
+from the real one". Resource note: test 1 hashes once per worker against a zeroed
+dataset. Pages touched become resident, bounded by about 16k item reads x 16 KiB.
+All workers use the same blob, so the same pages are touched each time. That is
+acceptable.
+
+### F7 (nit, pre-existing shape) — poison recovery turns a non-deterministic build panic into one quietly dead worker
+
+Before this change, a build panic poisoned the mutex and every worker then panicked,
+so mining visibly stopped. Now the other workers recover, which is the claimed and
+tested improvement (break-test f). But the panicking worker's thread is gone. The
+only report is the default panic hook on stderr, plus a join error logged at `stop()`.
+The miner keeps running with N-1 workers and nothing in the log says so. A
+deterministic panic still kills every worker in turn, one rebuild each. The
+`a_panic...` test pins the recovery, not the reporting. Suggest a `log::error!` on
+worker-thread exit while `mining_active` is still true. It is out of scope for #69,
+so record it.
+
+### F8 (minor, audit accuracy) — the memory claim and issue #69's acceptance criterion
+
+- Issue #69 acceptance: "A measured peak-RSS reduction across a seed change". The
+  implementer's own wording is "RSS reduction NOT established" (one run each). As it
+  stands, the acceptance criterion is **unmet**, and the AUDIT entry/PR must say so
+  rather than close #69 on the strength of the ordering test. What the tests do
+  establish: the old dataset has 0 strong refs at the moment `build` is called
+  (baseline green, break-tests a/b/c red). That is an ordering fact, not an RSS fact.
+- The metric is ambiguous. The harness doc says `ru_maxrss` ("maximum resident set
+  size"). The reported numbers are called "peak footprint". On macOS `/usr/bin/time -l`
+  prints both, and they differ. Name which one, and how the "before" number was
+  produced: the harness calls the new `rotate_to_seed`, so a "before" run needs a
+  reverted build. Record the commit it ran on.
+- "13 strong refs before": under break-test a (release removed, `take()` kept) I
+  saw 12, because the slot is already emptied. 13 = 1 + 3x4 is right for the
+  fully-old code. I did not run the old code, so I accept the 13 by arithmetic and
+  have not reproduced it.
+- I did **not** reproduce 4.64 -> 2.73 GB. The host had load average ~600 and a live
+  `./target/release/minertim` (pid 54642, ~4 cores, an 8 h run is in progress), and two
+  ~46 s all-core dataset builds would have perturbed it.
+- No `AUDIT.md` entry or task file is on the branch yet. Nothing recorded
+  predictions for this review before it ran, other than this ledger's own P1-P7.
+
+## Checks that came up clean
+
+- Base: merge-base == origin/main tip (c799f83) after fetch. No PR, so no CI evidence.
+- clippy `--all-targets -D warnings` clean (aarch64 host; x86 lint not run).
+- Test counts: lib 245 listed, 4 ignored -> 241; bin 22. Matches the claim. The new
+  tests are not matched by verify-jit's filters, so EXPECTED_PASSES=95 is unaffected.
+- Deadlock (attack 3): nothing outside a worker holds a dataset `Arc` (`Miner` keeps
+  only the cache `Arc`; `get_work` returns `Arc<Job>`; stats hold none). Every
+  worker drops VM, verifier dataset and verifier VM before `lock()`. The builder
+  waits under the mutex but sleeps-polls, and no holder ever needs the mutex to
+  release. So there is no cycle. Worst case is 5 s of extra latency.
+- stop() (attack 4): a worker exiting the loop drops its VM/verifier at function end,
+  so a builder in `free_previous_dataset` unblocks promptly. It then builds the full
+  dataset nobody needs (~46 s shutdown delay). The old code did the same, so this is
+  pre-existing.
+- new_full vs reinit (attack 5): `pipeline_ready` is reset (line 667 for the new job,
+  725 after rotation), so `prepare_scratchpad` runs on the fresh VM before the first
+  pipelined hash. nonce/blob are untouched by rotation, as before. `set_native_loop`
+  is applied to every VM. The verifier is re-armed from the new VM. The old JIT is
+  unmapped before the new `mmap` (`JitMemory: Drop` -> `munmap`).
+- Panic safety (attack 6): the slot is `take()`n before `build` and written only after.
+  `free_previous_dataset`'s `drop(inner)` cannot panic. The claim holds (break-test f).
+- Doc comments: `build_dataset`, `free_previous_dataset`, `rotate_to_seed` and
+  `get_or_generate_dataset` each sit directly above their own fn. None is orphaned.
+
+## Not verified
+
+- RSS/footprint numbers (see F8). Mutants run "8 caught, 3 unviable" not re-run;
+  break-tests a-g stand in. Full lib/bin suites and full-mode KATs not run by me (the
+  diff touches no hashing code, and the host was loaded). x86_64 behaviour reasoned
+  about, not run.
+
+## Verdict
+
+**Mergeable after F5 (renumber) and F8 (memory claim wording and acceptance status
+for #69) are handled in the AUDIT entry/PR text.** No blocker or major found. The
+ordering change is correct and well tested on aarch64. F1 is pre-existing and rare,
+but it bounds what may be claimed. F2 is a cheap test hardening I would take in this
+PR. F3, F4, F6 and F7 can be recorded and left.
+
+Prediction scoring: P1 hit (g), P2 hit, P3 hit (and the stale-caller variant was
+worse than predicted: two copies of the *current* seed persist), P4 hit (F3), P5 hit
+(F6), P6 hit (F5), P7 hit (F8). Not predicted: F2 (CI-vacuous guard), F7.

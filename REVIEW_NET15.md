@@ -136,3 +136,36 @@ Cargo.lock: +1 line (`parking_lot_core` in minertim's deps list); package
 0.9.12 was already locked via parking_lot 0.12.5, so no new crate, one global
 parking table. Dev-only, zero release-binary impact. `lock_api` exposes no
 waiter count, so the dependency is justified.
+
+### Corrections to my own entries above (advisor pass)
+
+- **N1 evidence corrected:** my break-tests prove the probe works for my own
+  `BargeRaw` (parks on its own address), not that `RawFairMutex`'s newtype is
+  at offset 0. The evidence for the real key is the *unmodified* test passing
+  150/150 under load: it cannot pass the "never parked" assert unless the
+  probe read 1 on the real `FairMutex`.
+- **B3 qualified:** `FairTimeout::should_timeout` (parking_lot_core
+  parking_lot.rs:130) resets to now + U(0,1ms) on each fair unlock in the
+  bucket, consulted only when a thread is unparked. The poll loop does not
+  guarantee a >=1 ms hold: if the submitter parks before the first probe, no
+  sleep runs, and spawn+park can be well under 1 ms. So plain
+  `parking_lot::Mutex` is a *near*-equivalent mutant (probabilistically fair,
+  20/20 observed), not strictly equivalent. Unchanged from NET-07's disclosed
+  gap; the old 100 ms sleep made it strictly equivalent, so if anything the
+  new test is very slightly *more* able to catch it.
+- **Old-test attribution:** a second 150-run of the old binary went 150/0
+  (concurrently with my full-suite run), and the first run's 4 failures were
+  not captured by assertion. My load-loop comparison is therefore
+  suggestive, not attribution. Deterministic injection below replaces it.
+- **SAFETY comment (N3, nit):** `unpark_filter`'s `# Safety` also says "only
+  call this with an address that you control ... could otherwise interfere
+  with other synchronization primitives". The SAFETY comment covers the
+  no-panic/no-reentry clause but not this one. Skip-only cannot interfere
+  (source read above), so it is sound; the comment should say so.
+- **~l.4087** (wait on `submits_in_flight`, then "still blocked on the stream
+  lock" pending==0): same vacuity shape as M2 for its precondition (in-flight
+  increments at entry, not at park). False-pass only; its subject is the
+  counter. Note only.
+- **M3 reframed:** an AUDIT.md entry recording this review cannot predate it;
+  its absence now is expected, required before merge. The actual gap: no lead
+  prediction was written to the branch before this review started.

@@ -114,3 +114,22 @@ The entry must also record the call-site-redaction gap (break-test M4) and this 
 paragraph. README/help/mining.conf.example are otherwise accurate after 27fc247
 ("Equivalent to `--pass`" stays true; the recipe now uses MINERTIM_PASS). Issue refs are
 bare `#73` (GitHub) — correct.
+
+## Break-tests (isolated scratch worktree at HEAD, not this one; each reverted with git checkout)
+- M1 `own_wallet` -> always true (identity sent on every login): RED —
+  `donation_logins_carry_neither_and_the_user_values_come_back`,
+  `a_reconnect_during_a_donation_slice_carries_neither`. This is the defect the tests claim.
+- M2 `own_wallet` decided from `user_wallet` alone, ignoring the `wallet` argument
+  (the mid-donation-reconnect leak shape): RED — same two tests.
+- M3 `loggable_request` returns `msg` unchanged: RED — `the_logged_login_request_does_not_contain_the_password`.
+- M4 call site reverted to `log::debug!("Pool send: {}", msg.trim())`: **GREEN, full lib
+  suite 243 passed, 3 ignored.** Confirms the implementer's admission: the redaction that
+  actually protects the log is untested; only the helper is.
+  **F7 (Low; recommendation, not added):** test the call site. Either (a) install a
+  capturing `log::Log` in a test (one-time `log::set_boxed_logger`, max level Debug, collect
+  records into a `Mutex<Vec<String>>`), run an identified `login("4user")` against
+  `generation_test_pool`, and assert no record contains `s3cret-pass` while the wire line
+  does; or (b) have `write_request` return the string it logged and assert on it in the
+  existing `donation_logins_...` test. (a) also catches any future new log line.
+- `!user.is_empty()` in `own_wallet`: equivalent mutant — `login()` fills `user_wallet`
+  before the check, so it is empty only when `wallet` is also empty. Not a gap.

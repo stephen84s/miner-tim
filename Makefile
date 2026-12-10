@@ -39,7 +39,12 @@ endif
 ifneq ($(filter environment%,$(origin RIG_ID)),)
 override RIG_ID :=
 endif
-unexport PASS RIG_ID
+# BACKUP_POOLS likewise: an inherited one would redirect mining at failover,
+# and an exported one has "$(...)" expanded by make.
+ifneq ($(filter environment%,$(origin BACKUP_POOLS)),)
+override BACKUP_POOLS :=
+endif
+unexport PASS RIG_ID BACKUP_POOLS
 shell-quote = '$(subst ','\'',$(value $(1)))'
 
 VERSION   := $(shell grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
@@ -67,6 +72,7 @@ help:
 build:
 	cargo build --release
 
+# The PASS prefix must stay first in the recipe line: its "@" hides the line.
 run: build
 ifndef WALLET
 	$(error WALLET is required. Usage: make run POOL=host:port WALLET=your_address THREADS=N)

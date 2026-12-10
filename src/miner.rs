@@ -28,7 +28,9 @@ type SharedDatasetCache<T = RandomXDataset> = Arc<Mutex<Option<DatasetCache<T>>>
 /// practice the wait ends in milliseconds. The bound exists for the case where
 /// a worker legitimately keeps the old dataset — a job that flips back to the
 /// previous seed while it is still mining it — where waiting forever under the
-/// cache mutex would stall every worker.
+/// cache mutex would stall every worker. (A worker whose job is merely *stale*
+/// no longer reaches this wait: `get_or_generate_dataset` declines to evict for
+/// a seed the pool has moved off, issue #90.)
 const PREVIOUS_DATASET_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Tracks the best (lowest) hash top-4-bytes seen across all workers.
@@ -632,6 +634,27 @@ fn is_new_job(cached: Option<&Arc<Job>>, fetched: &Arc<Job>) -> bool {
     !cached.is_some_and(|c| Arc::ptr_eq(c, fetched))
 }
 
+/// Whether the pool's current job (`current`, from `get_work`) is on
+/// `seed_hash`: the `is_current` test `get_or_generate_dataset` applies before
+/// it evicts the cached dataset (issue #90).
+///
+/// No current job counts as **not** current. The pool clears its job on a
+/// reconnect, a wallet switch or a job for another algorithm; building a 2 GiB
+/// dataset then would be for a seed nobody has asked for yet, and the worker
+/// loop idles on `get_work() == None` anyway.
+fn job_is_on_seed(current: Option<&Job>, seed_hash: &[u8]) -> bool {
+    current.is_some_and(|job| job.seed_hash == seed_hash)
+}
+
+/// Whether the worker must (re)build its VM before hashing this job.
+///
+/// `vm_is_none` is load-bearing (issue #90): a refused stale rotation leaves
+/// no VM while `current_key` still names the old seed, so if the pool flips
+/// back to that seed the seeds compare equal and only this clause rebuilds.
+fn needs_rotation(job_seed: &[u8], current_key: &[u8], vm_is_none: bool) -> bool {
+    job_seed != current_key || vm_is_none
+}
+
 #[allow(clippy::too_many_arguments)]
 fn worker_loop(
     thread_id: u32,
@@ -693,8 +716,12 @@ fn worker_loop(
         }
 
         // Reinitialize VM if the seed hash changed
-        if job.seed_hash != current_key || vm.is_none() {
-            let native_effective = rotate_to_seed(
+        if needs_rotation(&job.seed_hash, &current_key, vm.is_none()) {
+            // `None`: the pool moved off this job's seed while we waited for
+            // the cache (issue #90). `vm` is now `None` and `current_key` is
+            // left alone, so the next iteration re-reads the job and rotates
+            // again; nothing below runs without a VM for this job's seed.
+            let Some(native_effective) = rotate_to_seed(
                 &mut vm,
                 &mut verifier,
                 &dataset_cache,
@@ -703,8 +730,11 @@ fn worker_loop(
                 native_loop,
                 verify_shares,
                 PREVIOUS_DATASET_RELEASE_TIMEOUT,
+                |seed| job_is_on_seed(pool.get_work().as_deref(), seed),
                 build_dataset,
-            );
+            ) else {
+                continue;
+            };
             if !reported_effective_state {
                 reported_effective_state = true;
                 let on_off = |b: bool| if b { "on" } else { "off" };
@@ -929,6 +959,11 @@ fn worker_loop(
 /// (or building) the shared dataset for it. Returns whether the native loop is
 /// effective on the resulting VM.
 ///
+/// Returns `None` when `seed_hash` is no longer the pool's current seed and is
+/// not cached (issue #90; see `get_or_generate_dataset`). The worker then has
+/// **no** mining VM (`*vm` is `None`) and a released verifier: it must not
+/// hash, and should re-read its job.
+///
 /// Lifted out of `worker_loop` so the ordering against the shared cache is
 /// testable with N real VMs and verifiers and a cheap `build`.
 ///
@@ -958,13 +993,20 @@ fn rotate_to_seed(
     native_loop: bool,
     verify_shares: bool,
     release_timeout: Duration,
+    is_current: impl FnOnce(&[u8]) -> bool,
     build: impl FnOnce(&[u8]) -> RandomXDataset,
-) -> bool {
+) -> Option<bool> {
     *vm = None;
     verifier.release();
 
-    let dataset =
-        get_or_generate_dataset(dataset_cache, seed_hash, thread_id, release_timeout, build);
+    let dataset = get_or_generate_dataset(
+        dataset_cache,
+        seed_hash,
+        thread_id,
+        release_timeout,
+        is_current,
+        build,
+    )?;
     log::info!("Worker {} ready with full dataset", thread_id);
     let mut new_vm = RandomXVm::new_full(seed_hash, dataset.clone());
     new_vm.set_native_loop(native_loop);
@@ -979,7 +1021,7 @@ fn rotate_to_seed(
     // fail independently of the previous one's.
     let native_effective = vm.as_ref().is_some_and(|v| v.native_loop_effective());
     verifier.set_enabled(verify_shares && native_effective);
-    native_effective
+    Some(native_effective)
 }
 
 /// The production dataset builder: the full RandomX dataset for `seed_hash`.
@@ -1008,20 +1050,43 @@ fn build_dataset(seed_hash: &[u8]) -> RandomXDataset {
 /// `build` returns. So a panic inside `build` leaves `None`, and a poisoned
 /// mutex is safe to recover: the next worker to lock it builds again rather
 /// than every worker panicking on `PoisonError` in turn.
+///
+/// **A stale request evicts nothing (issue #90).** A worker reads its job, then
+/// can wait here through a whole build (~46 s). If the pool's seed changed in
+/// that window, the seed it asks for is no longer current. Evicting the cached
+/// dataset to build it would throw away the current seed's dataset, and a
+/// second copy of that would be built when the worker caught up. So, once the
+/// lock is held and the request is not a cache hit, `is_current(seed_hash)` is
+/// asked; if it says no, this returns `None` without touching the slot. A hit
+/// is returned even when stale: it is the dataset for the seed asked for, and
+/// costs nothing. `is_current` runs under the cache mutex, so it must not take
+/// that mutex itself. In production it reads the pool's current job, and "no
+/// current job" counts as stale. That check narrows the window but cannot close
+/// it: the seed can still change during a build that was current when it began.
 fn get_or_generate_dataset<T>(
     cache: &Mutex<Option<DatasetCache<T>>>,
     seed_hash: &[u8],
     thread_id: u32,
     release_timeout: Duration,
+    is_current: impl FnOnce(&[u8]) -> bool,
     build: impl FnOnce(&[u8]) -> T,
-) -> Arc<T> {
+) -> Option<Arc<T>> {
     let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
 
     // Already generated for this seed_hash?
     if let Some(ref cached) = *guard
         && cached.seed_hash == seed_hash
     {
-        return cached.dataset.clone();
+        return Some(cached.dataset.clone());
+    }
+
+    if !is_current(seed_hash) {
+        log::info!(
+            "Worker {}: the seed this job needs is no longer the current job's \
+             (it changed, or there is no job); not building it (issue #90).",
+            thread_id,
+        );
+        return None;
     }
 
     if let Some(previous) = guard.take() {
@@ -1047,7 +1112,7 @@ fn get_or_generate_dataset<T>(
         dataset: dataset.clone(),
     });
 
-    dataset
+    Some(dataset)
 }
 
 /// Drop the previous seed's dataset on *this* thread, once no one else holds it.
@@ -1465,6 +1530,11 @@ mod rotation_tests {
         RandomXDataset::zeroed_for_test()
     }
 
+    /// `is_current` for the tests where the pool is on the requested seed.
+    fn pool_on_requested_seed(_seed: &[u8]) -> bool {
+        true
+    }
+
     /// One worker's dataset-holding state, as `worker_loop` keeps it.
     struct WorkerState {
         vm: Option<RandomXVm>,
@@ -1477,8 +1547,10 @@ mod rotation_tests {
     fn worker_on_seed_a(cache: &Mutex<Option<DatasetCache>>, id: u32) -> WorkerState {
         let mut w = WorkerState { vm: None, verifier: ShareVerifier::new(false) };
         rotate_to_seed(
-            &mut w.vm, &mut w.verifier, cache, SEED_A, id, true, true, TEST_TIMEOUT, cheap_build,
-        );
+            &mut w.vm, &mut w.verifier, cache, SEED_A, id, true, true, TEST_TIMEOUT,
+            pool_on_requested_seed, cheap_build,
+        )
+        .expect("the pool is on SEED_A");
         // Arm unconditionally: on x86_64 the native loop is never effective,
         // so `rotate_to_seed` leaves the verifier disarmed and its VM would
         // never be built — which would hide the third holder from this test.
@@ -1517,12 +1589,14 @@ mod rotation_tests {
                         barrier.wait();
                         rotate_to_seed(
                             &mut w.vm, &mut w.verifier, cache, SEED_B, id as u32, true, true, TEST_TIMEOUT,
+                            pool_on_requested_seed,
                             |seed| {
                                 builds.fetch_add(1, Ordering::SeqCst);
                                 seen.store(old.strong_count(), Ordering::SeqCst);
                                 cheap_build(seed)
                             },
-                        );
+                        )
+                        .expect("the pool is on SEED_B");
                         w
                     })
                 })
@@ -1577,12 +1651,16 @@ mod rotation_tests {
                 // Serialised by the cache mutex, so exactly one build panics:
                 // whichever thread gets there first.
                 spawn_caught(move || {
-                    get_or_generate_dataset(&cache, SEED_B, id, TEST_TIMEOUT, |seed| {
-                        if builds.fetch_add(1, Ordering::SeqCst) == 0 {
-                            panic!("simulated failure inside dataset generation");
-                        }
-                        seed.to_vec()
-                    })
+                    get_or_generate_dataset(
+                        &cache, SEED_B, id, TEST_TIMEOUT, pool_on_requested_seed,
+                        |seed| {
+                            if builds.fetch_add(1, Ordering::SeqCst) == 0 {
+                                panic!("simulated failure inside dataset generation");
+                            }
+                            seed.to_vec()
+                        },
+                    )
+                    .expect("the pool is on SEED_B")
                 })
             })
             .collect();
@@ -1606,14 +1684,19 @@ mod rotation_tests {
     #[test]
     fn a_holder_that_never_releases_delays_the_build_but_does_not_block_it() {
         let cache: Arc<Mutex<Option<DatasetCache<Vec<u8>>>>> = Arc::new(Mutex::new(None));
-        let straggler =
-            get_or_generate_dataset(&cache, SEED_A, 0, TEST_TIMEOUT, |seed| seed.to_vec());
+        let straggler = get_or_generate_dataset(
+            &cache, SEED_A, 0, TEST_TIMEOUT, pool_on_requested_seed, |seed| seed.to_vec(),
+        )
+        .expect("the pool is on SEED_A");
 
         let timeout = Duration::from_millis(100);
         let c = cache.clone();
         let started = Instant::now();
         let got = spawn_caught(move || {
-            get_or_generate_dataset(&c, SEED_B, 1, timeout, |seed| seed.to_vec())
+            get_or_generate_dataset(&c, SEED_B, 1, timeout, pool_on_requested_seed, |seed| {
+                seed.to_vec()
+            })
+            .expect("the pool is on SEED_B")
         })
         .recv_timeout(Duration::from_secs(30))
         .expect("the build is stuck behind a holder that never releases")
@@ -1623,6 +1706,270 @@ mod rotation_tests {
         // The straggler still has its (old) dataset, and is now its only owner.
         assert_eq!(straggler.as_slice(), SEED_A);
         assert_eq!(Arc::strong_count(&straggler), 1);
+    }
+
+    /// A stand-in for the pool's current job: only its seed matters here.
+    struct FakePool {
+        seed: Mutex<Option<&'static [u8]>>,
+    }
+
+    impl FakePool {
+        fn on(seed: Option<&'static [u8]>) -> Self {
+            FakePool { seed: Mutex::new(seed) }
+        }
+        fn set(&self, seed: Option<&'static [u8]>) {
+            *self.seed.lock().unwrap() = seed;
+        }
+        fn current(&self) -> Option<&'static [u8]> {
+            *self.seed.lock().unwrap()
+        }
+        /// The production predicate, over this pool's job.
+        fn is_current(&self, seed: &[u8]) -> bool {
+            job_is_on_seed(self.current().map(job_with_seed).as_ref(), seed)
+        }
+    }
+
+    /// The flip-back after a refused rotation: the seeds match again but there
+    /// is no VM, and the worker must still rotate.
+    #[test]
+    fn a_worker_without_a_vm_rotates_even_on_its_current_seed() {
+        assert!(needs_rotation(SEED_A, SEED_A, true));
+        assert!(needs_rotation(SEED_B, SEED_A, false));
+        assert!(!needs_rotation(SEED_A, SEED_A, false));
+    }
+
+    /// Issue #90, the reviewer's probe as a test. W0 and W1 have moved to B.
+    /// W2 and W3 still hold a job for A, read before the pool moved. Run
+    /// sequentially because the check runs under the cache lock: a worker that
+    /// sat blocked on the mutex through B's build and one that arrives
+    /// afterwards are indistinguishable once they hold it.
+    ///
+    /// Before the fix this built 4 times (A, B, A again, B again), and W2/W3
+    /// ended on a second copy of B, two B datasets resident until the next
+    /// seed (about 2.8 days).
+    #[test]
+    fn a_stale_request_neither_evicts_nor_builds() {
+        let cache: Mutex<Option<DatasetCache<Vec<u8>>>> = Mutex::new(None);
+        let pool = FakePool::on(Some(SEED_A));
+        let builds = AtomicUsize::new(0);
+        // Short: before the fix the stale A build waited this long for W0/W1.
+        let timeout = Duration::from_millis(50);
+        let get = |seed: &[u8], id: u32| {
+            get_or_generate_dataset(&cache, seed, id, timeout, |s| pool.is_current(s), |s| {
+                builds.fetch_add(1, Ordering::SeqCst);
+                s.to_vec()
+            })
+        };
+
+        drop(get(SEED_A, 0).expect("startup: the pool is on A"));
+        pool.set(Some(SEED_B));
+        let w0_b = get(SEED_B, 0).expect("W0 is on the current seed");
+        let w1_b = get(SEED_B, 1).expect("W1 is on the current seed");
+
+        let started = Instant::now();
+        let w2_stale = get(SEED_A, 2);
+        let w3_stale = get(SEED_A, 3);
+        let stale_elapsed = started.elapsed();
+        assert!(w2_stale.is_none(), "W2 was handed a dataset for a seed the pool left");
+        assert!(w3_stale.is_none(), "W3 was handed a dataset for a seed the pool left");
+        assert!(
+            stale_elapsed < timeout,
+            "a stale request waited {stale_elapsed:?} for the current dataset's holders"
+        );
+
+        let w2_b = get(SEED_B, 2).expect("W2 re-read its job");
+        let w3_b = get(SEED_B, 3).expect("W3 re-read its job");
+        assert_eq!(builds.load(Ordering::SeqCst), 2, "built A and B once each, nothing else");
+        for (id, b) in [(1, &w1_b), (2, &w2_b), (3, &w3_b)] {
+            assert!(Arc::ptr_eq(&w0_b, b), "W{id} is on a second copy of B");
+        }
+        assert_eq!(w0_b.as_slice(), SEED_B);
+    }
+
+    /// A worker drives its own rotations the way `worker_loop` does: rotate
+    /// for the job's seed, then re-read the job; stop once on the current
+    /// seed. Capped, so a livelock fails instead of hanging.
+    fn rotate_like_worker_loop(
+        w: &mut WorkerState,
+        first_seed: &[u8],
+        cache: &Mutex<Option<DatasetCache>>,
+        pool: &FakePool,
+        id: u32,
+        build: &(dyn Fn(&[u8]) -> RandomXDataset + Sync),
+        stale_returns: &AtomicUsize,
+    ) {
+        let mut seed = first_seed.to_vec();
+        for _ in 0..10 {
+            let rotated = rotate_to_seed(
+                &mut w.vm, &mut w.verifier, cache, &seed, id, true, true, TEST_TIMEOUT,
+                |s| pool.is_current(s), build,
+            );
+            if rotated.is_some() {
+                assert!(w.vm.is_some(), "W{id}: rotated but has no VM");
+            } else {
+                stale_returns.fetch_add(1, Ordering::SeqCst);
+                assert!(w.vm.is_none(), "W{id}: a stale rotation left a mining VM behind");
+                assert!(!w.verifier.has_cached_vm(), "W{id}: stale rotation kept a verifier VM");
+            }
+            let current = pool.current().expect("the pool has a job");
+            if rotated.is_some() && current == seed.as_slice() {
+                return;
+            }
+            seed = current.to_vec();
+        }
+        panic!("W{id}: still rotating after 10 attempts");
+    }
+
+    /// Issue #90 with real VMs and verifiers, `WORKERS` threads at once. All
+    /// mine A; the pool moves to B. W0 rotates for B. The others hold a stale
+    /// job for A: they let go of A (as `rotate_to_seed` does first), and ask
+    /// for A once W0 is inside B's build, so they queue on the cache mutex
+    /// behind it. That is the #90 interleaving, made deterministic: A has left
+    /// the slot, so a request for it can no longer be a cache hit. The result
+    /// must be one B build, no A rebuild, and every worker on the same B.
+    #[test]
+    fn workers_holding_a_stale_job_end_on_the_one_current_dataset() {
+        let cache: Mutex<Option<DatasetCache>> = Mutex::new(None);
+        let pool = FakePool::on(Some(SEED_A));
+        let workers: Vec<WorkerState> =
+            (0..WORKERS as u32).map(|id| worker_on_seed_a(&cache, id)).collect();
+        pool.set(Some(SEED_B));
+
+        let builds_a = AtomicUsize::new(0);
+        let builds_b = AtomicUsize::new(0);
+        let stale_returns = AtomicUsize::new(0);
+        let building_b = AtomicBool::new(false);
+        let build = |seed: &[u8]| {
+            if seed == SEED_A {
+                builds_a.fetch_add(1, Ordering::SeqCst);
+            } else {
+                builds_b.fetch_add(1, Ordering::SeqCst);
+                building_b.store(true, Ordering::SeqCst);
+                // Give the stale workers time to reach the mutex.
+                thread::sleep(Duration::from_millis(50));
+            }
+            cheap_build(seed)
+        };
+        let barrier = Barrier::new(WORKERS);
+
+        let workers: Vec<WorkerState> = thread::scope(|s| {
+            let handles: Vec<_> = workers
+                .into_iter()
+                .enumerate()
+                .map(|(id, mut w)| {
+                    let (cache, pool, build, barrier, stale_returns, building_b) =
+                        (&cache, &pool, &build, &barrier, &stale_returns, &building_b);
+                    s.spawn(move || {
+                        let first = if id == 0 { SEED_B } else { SEED_A };
+                        if id != 0 {
+                            w.vm = None;
+                            w.verifier.release();
+                        }
+                        barrier.wait();
+                        if id != 0 {
+                            let deadline = Instant::now() + Duration::from_secs(30);
+                            while !building_b.load(Ordering::SeqCst) {
+                                assert!(Instant::now() < deadline, "W0 never started B");
+                                thread::sleep(Duration::from_millis(1));
+                            }
+                        }
+                        rotate_like_worker_loop(
+                            &mut w, first, cache, pool, id as u32, build, stale_returns,
+                        );
+                        w
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        assert_eq!(builds_a.load(Ordering::SeqCst), 0, "the stale seed was rebuilt");
+        assert_eq!(builds_b.load(Ordering::SeqCst), 1, "the current seed was built more than once");
+        assert_eq!(
+            stale_returns.load(Ordering::SeqCst),
+            WORKERS - 1,
+            "each stale worker should be turned away exactly once"
+        );
+        let b = cache.lock().unwrap().as_ref().unwrap().dataset.clone();
+        for (id, w) in workers.iter().enumerate() {
+            assert!(w.verifier.holds_dataset(&b), "W{id} is not on the one B dataset");
+        }
+        assert_eq!(Arc::strong_count(&b), 1 + 1 + 2 * WORKERS, "a second B is referenced");
+    }
+
+    /// The check must not refuse a *legitimate* build. A seed the pool has
+    /// flipped back to is current, so it evicts the newer one and builds; so
+    /// is the first seed on an empty cache.
+    #[test]
+    fn a_current_seed_is_built_after_a_flip_back_and_at_startup() {
+        let cache: Mutex<Option<DatasetCache<Vec<u8>>>> = Mutex::new(None);
+        let pool = FakePool::on(Some(SEED_A));
+        let builds = AtomicUsize::new(0);
+        let get = |seed: &[u8]| {
+            get_or_generate_dataset(&cache, seed, 0, TEST_TIMEOUT, |s| pool.is_current(s), |s| {
+                builds.fetch_add(1, Ordering::SeqCst);
+                s.to_vec()
+            })
+        };
+
+        let a = get(SEED_A).expect("startup: empty cache, pool on A, must build");
+        assert_eq!(a.as_slice(), SEED_A);
+        drop(a);
+        pool.set(Some(SEED_B));
+        drop(get(SEED_B).expect("the pool moved to B"));
+        pool.set(Some(SEED_A));
+        let a = get(SEED_A).expect("the pool flipped back to A, which is current again");
+        assert_eq!(a.as_slice(), SEED_A);
+        assert_eq!(builds.load(Ordering::SeqCst), 3, "A, B, A");
+        assert_eq!(cache.lock().unwrap().as_ref().unwrap().seed_hash, SEED_A);
+    }
+
+    /// A stale request that *is* the cached seed is a hit, not a refusal: the
+    /// dataset matches the seed asked for, and nothing is evicted or built.
+    #[test]
+    fn a_stale_request_for_the_cached_seed_is_still_served() {
+        let cache: Mutex<Option<DatasetCache<Vec<u8>>>> = Mutex::new(None);
+        let pool = FakePool::on(Some(SEED_A));
+        let a = get_or_generate_dataset(
+            &cache, SEED_A, 0, TEST_TIMEOUT, |s| pool.is_current(s), |s| s.to_vec(),
+        )
+        .expect("the pool is on A");
+        pool.set(Some(SEED_B));
+        let again = get_or_generate_dataset(
+            &cache, SEED_A, 1, TEST_TIMEOUT, |s| pool.is_current(s),
+            |_| panic!("a cache hit must not build"),
+        )
+        .expect("a hit is served even when the pool has moved on");
+        assert!(Arc::ptr_eq(&a, &again));
+    }
+
+    /// With no current job (a reconnect, a wallet switch, a job for another
+    /// algorithm) nothing is current, so an uncached seed is not built.
+    #[test]
+    fn no_current_job_means_no_seed_is_current() {
+        assert!(job_is_on_seed(Some(&job_with_seed(SEED_A)), SEED_A));
+        assert!(!job_is_on_seed(Some(&job_with_seed(SEED_B)), SEED_A));
+        assert!(!job_is_on_seed(None, SEED_A), "no job must not count as current");
+
+        let cache: Mutex<Option<DatasetCache<Vec<u8>>>> = Mutex::new(None);
+        let pool = FakePool::on(None);
+        let got = get_or_generate_dataset(
+            &cache, SEED_A, 0, TEST_TIMEOUT, |s| pool.is_current(s),
+            |_| panic!("built a dataset while the pool had no job"),
+        );
+        assert!(got.is_none());
+        assert!(cache.lock().unwrap().is_none());
+    }
+
+    fn job_with_seed(seed: &[u8]) -> Job {
+        Job {
+            blob: blob(),
+            target: vec![0u8; 4],
+            job_id: "j".into(),
+            seed_hash: seed.to_vec(),
+            generation: 0,
+            nicehash: false,
+        }
     }
 
     /// The verifier is armed from the *new* VM on every rotation, and the
@@ -1639,8 +1986,9 @@ mod rotation_tests {
                 for seed in [SEED_A, SEED_B] {
                     let effective = rotate_to_seed(
                         &mut vm, &mut verifier, &cache, seed, 0, native_loop, verify_shares,
-                        TEST_TIMEOUT, cheap_build,
-                    );
+                        TEST_TIMEOUT, pool_on_requested_seed, cheap_build,
+                    )
+                    .expect("the pool is on the requested seed");
                     let case = format!(
                         "native_loop={native_loop} verify={verify_shares} seed={}",
                         String::from_utf8_lossy(seed)
@@ -1693,8 +2041,9 @@ mod rotation_tests {
                 let mut w = WorkerState { vm: None, verifier: ShareVerifier::new(false) };
                 rotate_to_seed(
                     &mut w.vm, &mut w.verifier, &cache, SEED_A, id, true, true,
-                    PREVIOUS_DATASET_RELEASE_TIMEOUT, build_dataset,
-                );
+                    PREVIOUS_DATASET_RELEASE_TIMEOUT, pool_on_requested_seed, build_dataset,
+                )
+                .expect("the pool is on SEED_A");
                 w.verifier.set_enabled(true);
                 assert!(w.verifier.reference(&blob).is_some());
                 w
@@ -1712,12 +2061,13 @@ mod rotation_tests {
                     barrier.wait();
                     rotate_to_seed(
                         &mut w.vm, &mut w.verifier, cache, SEED_B, id as u32, true, true,
-                        PREVIOUS_DATASET_RELEASE_TIMEOUT,
+                        PREVIOUS_DATASET_RELEASE_TIMEOUT, pool_on_requested_seed,
                         |seed| {
                             seen.store(old.strong_count(), Ordering::SeqCst);
                             build_dataset(seed)
                         },
-                    );
+                    )
+                    .expect("the pool is on SEED_B");
                 });
             }
         });

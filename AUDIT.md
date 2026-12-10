@@ -9218,3 +9218,67 @@ Predictions graded (the lead's, sealed before the reviews):
 **Review (Opus, pr-reviewer with model override, round 1): changes requested; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET16.md`, final commit `cc75f60` (`git show cc75f60:REVIEW_NET16.md`; the branch copy is removed before merge). The ledger's one Medium, F3, is merge-blocking under its own wording; the verdict counts 0 blocker and 0 major because F3 is graded Medium. It was fixed in `9d0d03d`. The review was not repeated. Missed, found later: none reported by the lead.
 
 **Review (Opus, ci-reviewer, round 1): changes requested; 0 blocker, 0 major; 0 false positives.** Ledger `REVIEW_NET16_CI.md`, commit `44b326f` (`git show 44b326f:REVIEW_NET16_CI.md`; the branch copy is removed before merge). F1 and F2 were graded Medium and fixed in `27fc247`. F3 to F7 were left. No second round was run; the fixes were checked by the break-tests and by the lead. Missed, found later: none reported by the lead.
+
+### MEM-03 (2026-12-11): A stale job no longer evicts the current dataset (#90)
+
+**Request / Goal**
+
+GitHub #90. A worker reads its job once per loop iteration and can then wait on the dataset cache mutex through a whole build. If the pool's seed changed in that window, the worker asked for a stale seed. It evicted the current dataset, built the stale one, and later built a second copy of the current seed. The reviewer's probe on the code before this change saw 4 builds (A, B, A again, B again) and two B datasets resident. The change makes a stale request neither evict nor build.
+
+**Files Changed**
+
+From `git diff --numstat origin/main...HEAD`, with `REVIEW_MEM03.md` excluded (the reviewer ledger, deleted before merge):
+
+- `src/miner.rs`: 379 insertions, 29 deletions.
+
+Commits on the branch, oldest first: `e828b76` (the change, implementer Opus; its own stat is 360 insertions, 28 deletions); `9b9188b` (lead follow-up: `needs_rotation` extracted with a test, log wording; 21 insertions, 3 deletions); reviewer ledger commits `ab940ac`, `8774032`, `3aca89c`, `8e6d9b9` (`REVIEW_MEM03.md`). This entry adds `AUDIT.md`, `tasks/MEM-03.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`.
+
+Line numbers below are at `9b9188b`.
+
+**Behaviour changes**
+
+- `get_or_generate_dataset` (`src/miner.rs:1055`) takes `is_current: impl FnOnce(&[u8]) -> bool`. It takes the cache lock as before. A cache hit is served even when the seed is stale. On a miss, `is_current(seed_hash)` is asked (`:1072`); if it says no, the function returns `None` without touching the slot.
+- `rotate_to_seed` (`src/miner.rs:976`) takes the predicate and returns `Option<bool>`. On `None` the worker has no VM, `current_key` is left alone, and the next iteration re-reads the job.
+- In production the predicate is `job_is_on_seed(pool.get_work().as_deref(), seed)` (call at `src/miner.rs:722`, function at `:634`). No current job counts as not current.
+- `needs_rotation(job_seed, current_key, vm_is_none)` (`src/miner.rs:643`) holds the rotation condition `job_seed != current_key || vm_is_none`. Its call site is `src/miner.rs:708`. The `vm_is_none` clause matters after a refused rotation: if the pool flips back to the old seed the seeds compare equal, and only that clause rebuilds the VM.
+- `worker_loop` (`src/miner.rs:713-726`) continues the loop when `rotate_to_seed` returns `None`.
+- The refusal log line now says the seed is no longer the current job's, which covers a change and a missing job alike. It replaces wording that said the pool had moved.
+
+**Verification Performed**
+
+Observed by the lead, the implementer or the reviewer, as reported. The scribe did not re-run any of these.
+
+- Reproduction, the reviewer's probe on the code before `e828b76`: 4 builds (A, B, A again, B again), with W2 and W3 ending on a second copy of B. On the changed code the lead recorded 2 builds.
+- Implementer and reviewer, both: `lib` 254 passed, 4 ignored; `bin` 25 passed; `tests/cli.rs` 2 passed; `cargo clippy` clean.
+- Lead, after `9b9188b`: `miner::` 25 passed, 1 ignored; `cargo clippy` clean. No full suite has run since `9b9188b`.
+- Break-tests, implementer: mutations a to e each turned a test red. Mutants: 12 run, 10 caught, 2 unviable, none missed.
+- Break-tests, reviewer: M2 to M5 each turned a test red. M1 (production predicate always true) survived. M6 (removing `|| vm.is_none()` from the rotation condition in `worker_loop`) survived before the follow-up. With `vm_is_none` ignored in `needs_rotation`, the follow-up test `a_worker_without_a_vm_rotates_even_on_its_current_seed` (`src/miner.rs:1732`) fails, as the lead observed.
+
+Inferred, not observed:
+
+- That two datasets are never resident. The change narrows the window; it does not close it. A seed can change during a build that was current when it began. That case is handled only by the 5 s straggler path, and hashes stay correct there.
+
+**Not Established**
+
+- `worker_loop` end to end. M1 and the `let ... else { continue }` branch at `src/miner.rs:724-726` have no test.
+- Live seed rotation against a pool.
+- x86_64.
+- CI. Nothing has run in CI for this change, as far as this entry records. `ci.yml` and `jit.yml` run only on pull requests.
+- A full test suite after `9b9188b`.
+- That a second dataset is never resident (see Inferred above).
+- The flip-back case: a duplicate copy is still possible when the pool flips back during a refused rotation. The lead predicted this and the reviewer's ledger records it as residual.
+
+**Findings (review round 1)**
+
+- F1 (minor, fixed in part in `9b9188b`): the no-VM clause was untested. `needs_rotation` and `a_worker_without_a_vm_rotates_even_on_its_current_seed` now cover it. The `worker_loop` else-branch and M1 remain untested (see Not Established).
+- F2 (nit, left): the new test's no-VM asserts cannot fail on their own. MEM-02's test covers that clause.
+- F3 (nit, fixed in `9b9188b`): the refusal log line, as described above.
+- The lead's sealed predictions, graded: skipping during reconnect stalls or thrashes, not materialised; worker_loop else-branch untested, matched as F1; flip-back duplicate possible, matched and left as residual; lock order fine, matched; mergeable, matched.
+
+**Found while writing this entry, and fixed**
+
+`9b9188b` had inserted the new test between the probe test's doc comment and its function. The comment is back on `a_stale_request_neither_evicts_nor_builds` in the following commit; line numbers in this entry that point past the probe comment refer to `9b9188b`.
+
+**Review (Opus, pr-reviewer with model override, round 1): mergeable; 0 blocker, 0 major; 0 false positives.**
+
+Ledger `REVIEW_MEM03.md`, commits `ab940ac` (start), `8774032` (break-tests and F1-F3), `3aca89c` (concurrency notes, mutants, verdict) and `8e6d9b9` (M6, orphan check, conditional verdict). The final ledger commit is `8e6d9b9` (`git show 8e6d9b9:REVIEW_MEM03.md`; the branch copy is removed before merge). The ledger's verdict is mergeable conditional on a PR with green CI, plus this entry and the task file. Missed later: none recorded by the ledger. The doc-comment orphan described above was introduced by `9b9188b`, after that review.

@@ -54,7 +54,15 @@ Suggest: keep `"x"` visible (redact only a non-default value), and redact by
 mutating `request.params` then `serde_json::to_string(&request)` so the rest stays
 byte-identical.
 
-### F3 (Low) — a misordered `--pass=…` becomes the wallet and is printed unredacted
+### F3 (Medium, should fix before merge) — a misordered `--pass=…` is printed at the DEFAULT log level
+**Reproduced** (release binary at f5c365a code, nothing listening on :1):
+```
+$ RUST_LOG=info minertim --pass=s3cret 127.0.0.1:1 4w
+[... INFO  minertim] Connecting to --pass=s3cret...
+[... INFO  minertim::pool_connection] Connecting to pool: --pass=s3cret
+```
+Flags-first is a common habit; `args[1]` becomes the pool and both info lines print it.
+No debug level and no pool cooperation needed. Variant below (flag in wallet position):
 Positionals are fixed at `args[1]`/`args[2]`; nothing rejects a wallet beginning
 with `-`. `minertim pool --pass=s3cret 4wallet` logs in with
 `"login":"--pass=s3cret"` (and, because `parse_text_with` scans every arg, also
@@ -74,10 +82,10 @@ reaches the terminal. Redacting an arbitrary pool reply would need substring
 replacement of the known secret; not recommended as a blocker, worth a sentence in
 the audit entry so it is a known limit rather than an unexamined one.
 
-### F5 (Info) — `--pass` on argv is visible in `ps` to other local users
-`--pass` is the Makefile `run` path's only route (Makefile hunk is ci-reviewer's);
-`MINERTIM_PASS` keeps it out of argv. Same as xmrig `-p`. Worth one README line,
-not a blocker.
+### F5 (Info; Makefile half resolved by 27fc247) — `--pass` on argv is visible in `ps`
+27fc247 (ci-reviewer fix, landed mid-review) makes `make run` pass the password as
+`MINERTIM_PASS`, not `--pass`. A direct `--pass` invocation is still visible in `ps`,
+same as xmrig `-p`. One README sentence ("prefer MINERTIM_PASS") would close it.
 
 ### Checked and clean (privacy surface)
 - `WorkerIdentity` has no `Debug`; `PoolConnection`/`Miner` derive nothing; no

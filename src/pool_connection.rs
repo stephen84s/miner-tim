@@ -1840,7 +1840,8 @@ mod tls_tests {
         // SAFETY: `raw()` is only used for its address; the lock is not touched.
         let key = unsafe { conn.stream.raw() } as *const _ as usize;
         let mut parked = 0;
-        // SAFETY: the filter skips every thread and the callback unparks
+        // SAFETY: skipping every thread is sound even for an address we do not
+        // own, as nothing is unparked or modified. The callback unparks
         // none, so the queue is inspected, not modified. Neither closure
         // panics or calls into parking_lot.
         unsafe {
@@ -2185,7 +2186,11 @@ mod tls_tests {
     /// the release, every time. The wait is now on
     /// `threads_parked_on_stream_lock` reaching 1, the exact precondition for
     /// a fair handoff. Once a thread is in that queue it leaves only by being
-    /// unparked, so there is no remaining timing dependency. A lock that
+    /// unparked, so the old assumption is gone. Timing is not out of the
+    /// picture entirely: against a barging lock, preempting this thread between
+    /// the release and the re-lock can still let the woken submitter win an
+    /// iteration by accident (NET-07 F6), and the 10s deadline can fail on a
+    /// badly overloaded host. A lock that
     /// never parks in `parking_lot_core` (`std::sync::Mutex`, say) fails the
     /// "never parked" assertion instead of the handoff one; a break-test of
     /// the handoff must use a lock that parks there but unlocks unfairly.
@@ -2236,7 +2241,7 @@ mod tls_tests {
             assert_eq!(
                 conn.submits_in_flight.load(Ordering::SeqCst),
                 1,
-                "iteration {i}: the thread parked on the stream lock is not the submitter"
+                "iteration {i}: the submitter is not inside submit_share"
             );
             assert_eq!(
                 conn.pending_shares.lock().unwrap().len(),
@@ -3640,7 +3645,16 @@ mod tls_tests {
         let submitter_conn = Arc::clone(&conn);
         let submitter =
             thread::spawn(move || submit_current(&submitter_conn, "j1", "00000000", "ff"));
-        thread::sleep(Duration::from_millis(200));
+        // Wait until it is queued on the stream lock: before that, an empty
+        // pending list would prove nothing.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while threads_parked_on_stream_lock(&conn) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the submitter never parked on the stream lock"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
 
         assert!(
             conn.pending_shares.lock().unwrap().is_empty(),

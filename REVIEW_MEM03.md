@@ -124,3 +124,14 @@ pre-review predictions from the author. Expected pre-PR. The lead must add them.
 **Mergeable**, with F1 (minor) and F2/F3 (nits) recommended but not blocking. No wrong-hash,
 memory-safety or deadlock path found. Before merge: the AUDIT.md entry and the task file, a
 review paragraph naming this tier (Opus, round 1), and a CI run once a PR exists.
+
+## Addendum
+- M6 (run): removed `|| vm.is_none()` from worker_loop's rotation condition. **Survives**
+  (rotation_tests 9 passed). This turns F1's reasoning into an observation. Restored; sha 4c71483 re-checked.
+- Item 6, doc-comment orphan check: `job_is_on_seed` was inserted above
+  `#[allow(clippy::too_many_arguments)] fn worker_loop`. worker_loop had no doc comment, so
+  nothing was orphaned. The doc comments of rotate_to_seed and get_or_generate_dataset still
+  sit on their functions.
+- `mutants.out/` (from this reviewer's run) removed. Tree clean apart from this ledger.
+- Verdict refined: mergeable **conditional on** a PR with green CI (x86_64 runs of the new
+  strong-count/timing assertions are unobserved), plus the AUDIT.md entry and task file.

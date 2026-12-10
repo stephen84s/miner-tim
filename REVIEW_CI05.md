@@ -37,6 +37,10 @@ Same with single quotes (`['4']`, `['1']`). Binary consequences (src/bin/minerti
 - NATIVE_LOOP / VERIFY_SHARES: warning, then fail-safe direction (off / on). Loud enough.
 - TLS_FINGERPRINT: exit 2. POOL / WALLET: quoted host / wallet, fails at connect/login (not run).
 
+Precondition for the silent cases: the numeric keys are quoted but POOL and WALLET are not; if
+POOL or WALLET is quoted too, the run fails loudly at connect/login (inferred from code, not run).
+The same applies to command-line `make run 'DONATE_LEVEL="1"'`, a rarer form.
+
 Issue #93: "passing them on the command line or in mining.conf must keep working".
 mining.conf.example warns about quotes for PASS/RIG_ID only. BACKUP_POOLS="..." was already
 broken on main (shell-quoted since NET-17), not new.
@@ -120,9 +124,70 @@ a warning; WALLET_DEFAULT / POOL_DEFAULT no longer substitute; `-e` with POOL in
 stops with "make -e replaced POOL from mining.conf with the environment; run without -e"
 (also under `--no-print-directory -e`, `MAKEFLAGS=e`, and env `run-checks= CONF_KEYS= CONF_BY_E=`);
 `-e` with no conf key in env runs normally; PASS `a$b c` and RIG_ID `it's` unchanged; command-line
-`CONF_KEYS=` cannot disable the guard. Can-it-go-red evidence for each piece is the branch
-itself, which lacks it and gives the bad output in the matching case; I did not separately
-delete each piece from the patched copy.
+`CONF_KEYS=` cannot disable the guard. Can-it-go-red evidence for pieces 1, 2 and 4 is the
+branch itself, which lacks them and gives the bad output in the matching case. For piece 3,
+a copy with `override` removed from CONF_KEYS, CONF_BY_E and run-checks, run with
+`env POOL=evil:1 run-checks= CONF_KEYS= CONF_BY_E= make -e run`, gives `[evil:1]` with POOL
+exported to cargo; the patched copy stops. So `override` is load-bearing.
+PASS hiding re-checked on the patched copy without -s: only `cargo build --release` is echoed;
+the empty `$(run-checks)` line prints nothing.
+Note: the patch changes BACKUP_POOLS from main too: main read it with `$(value)` and did not
+strip quotes; patched expands it and strips one surrounding pair (a `$` in a pool list is not
+meaningful). Like the branch's `ifndef WALLET`, the run-checks errors fire after the `build`
+prerequisite has run cargo (recipe-time expansion); not patched.
+
+```diff
+@@ -31,20 +31,28 @@
+ # Every key above is read from mining.conf or the make command line only. One
+ # inherited from the shell is ignored: an unrelated exported PASS would be sent
+ # as the login password, and an exported POOL or WALLET would redirect mining.
+-# "environment%" also matches "environment override" (make -e). unexport stops
+-# make expanding these values while building a recipe's environment.
+-CONF_KEYS := POOL WALLET THREADS DONATE_LEVEL NATIVE_LOOP VERIFY_SHARES \
+-             TLS_FINGERPRINT PASS RIG_ID BACKUP_POOLS
+-POOL_DEFAULT := pool.supportxmr.com:443
+-$(foreach k,$(CONF_KEYS),$(if $(filter environment%,$(origin $(k))),$(eval override $(k) := $$($(k)_DEFAULT))))
++# The reset value is written literally, never looked up: a $(k)_DEFAULT read
++# from the environment must not stand in for the key it replaces. Everything
++# here is `override` so that make -e, under which the environment beats every
++# plain assignment, cannot replace the guard itself; `run` refuses to start if
++# -e did replace a key. unexport stops make expanding these values while
++# building a recipe's environment.
++override CONF_KEYS := POOL WALLET THREADS DONATE_LEVEL NATIVE_LOOP VERIFY_SHARES \
++                      TLS_FINGERPRINT PASS RIG_ID BACKUP_POOLS
++override CONF_FROM_ENV := $(strip $(foreach k,$(CONF_KEYS),$(if $(filter environment%,$(origin $(k))),$(if $(strip $(value $(k))),$(k)))))
++override CONF_BY_E := $(strip $(foreach k,$(CONF_KEYS),$(if $(findstring environment override,$(origin $(k))),$(k))))
++$(foreach k,$(CONF_KEYS),$(if $(filter environment%,$(origin $(k))),$(eval override $(k) := $(if $(filter POOL,$(k)),pool.supportxmr.com:443))))
+ unexport $(CONF_KEYS)
+-# `run` single-quotes every value for the shell and reads it with $(value), so
+-# neither the shell nor make interprets it. PASS and RIG_ID are passed exactly
+-# as written; `conf-word` also strips surrounding blanks, for the other keys.
+-shell-quote = '$(subst ','\'',$(value $(1)))'
+-conf-word = '$(subst ','\'',$(strip $(value $(1))))'
+-set = $(strip $(value $(1)))
+-opt = $(if $(call set,$(1)),$(2) $(call conf-word,$(1)),)
++# `run` single-quotes every value for the shell. PASS and RIG_ID are free text,
++# read with $(value) and passed exactly as written. The other keys are expanded
++# by make as before (so `POOL = $(HOST):443` keeps working), stripped, and lose
++# one surrounding pair of quotes, which the shell used to remove.
++override shell-quote = '$(subst ','\'',$(value $(1)))'
++override conf-val = $(patsubst "%",%,$(patsubst '%',%,$(strip $($(1)))))
++override conf-word = '$(subst ','\'',$(call conf-val,$(1)))'
++override set = $(call conf-val,$(1))
++override opt = $(if $(call set,$(1)),$(2) $(call conf-word,$(1)),)
++override run-checks = $(if $(CONF_BY_E),$(error make -e replaced $(CONF_BY_E) from mining.conf with the environment; run without -e))$(if $(CONF_FROM_ENV),$(warning ignoring $(CONF_FROM_ENV) from the environment: set them in mining.conf or on the make command line))
+ 
+ VERSION   := $(shell grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+ DIST_NAME := minertim-$(VERSION)-macos-arm64
+@@ -73,6 +81,7 @@
+ 
+ # The PASS prefix must stay first in the recipe line: its "@" hides the line.
+ run: build
++	$(run-checks)
+ ifndef WALLET
+ 	$(error WALLET is required. Usage: make run POOL=host:port WALLET=your_address THREADS=N)
+ endif
+```
 A first draft of the -e check read MAKEFLAGS' first word and missed `--no-print-directory -e`
 (3.81 puts long options first); the origin-based check replaced it.
 Residue: `WALLET=$$(cmd)` shell substitution is still not run (passed as `$(cmd)`, fails

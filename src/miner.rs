@@ -1633,6 +1633,12 @@ mod rotation_tests {
                     );
                     if !native_loop {
                         assert!(!effective, "{case}: --native-loop off did not reach the new VM");
+                        // `native_loop_effective()` is false on every non-aarch64
+                        // target anyway, so also check the switch itself.
+                        assert!(
+                            !vm.as_ref().unwrap().uses_native_loop(),
+                            "{case}: the new VM still has the native-loop switch on"
+                        );
                     }
                     assert_eq!(
                         verifier.is_enabled(),

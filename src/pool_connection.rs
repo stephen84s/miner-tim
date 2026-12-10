@@ -1886,6 +1886,40 @@ mod tls_tests {
         conn.submit_share(job_id, nonce, result, conn.generation.load(Ordering::SeqCst))
     }
 
+    /// How many threads are parked on `conn.stream` right now: actually
+    /// enqueued in `parking_lot_core`'s queue for the lock, which is the set a
+    /// fair unlock hands off to (#84). A thread that has only *called*
+    /// `lock()` and is still running, or still in the lock's adaptive spin,
+    /// is not counted, and no fair lock can hand off to it.
+    ///
+    /// Counts with a `FilterOp::Skip`-only `unpark_filter`, which walks the
+    /// queue for the key under the bucket lock and unparks nothing. The key is
+    /// the address the lock parks on: `RawMutex::lock_slow` parks on its own
+    /// address, and `RawFairMutex` is a single-field newtype around it, so that
+    /// is the address `raw()` returns (field at offset 0). If a parking_lot
+    /// upgrade broke that, this would read 0 forever and the caller's wait
+    /// would time out loudly; it cannot make a barging lock pass.
+    fn threads_parked_on_stream_lock(conn: &PoolConnection) -> usize {
+        // SAFETY: `raw()` is only used for its address; the lock is not touched.
+        let key = unsafe { conn.stream.raw() } as *const _ as usize;
+        let mut parked = 0;
+        // SAFETY: skipping every thread is sound even for an address we do not
+        // own, as nothing is unparked or modified. The callback unparks
+        // none, so the queue is inspected, not modified. Neither closure
+        // panics or calls into parking_lot.
+        unsafe {
+            parking_lot_core::unpark_filter(
+                key,
+                |_| {
+                    parked += 1;
+                    parking_lot_core::FilterOp::Skip
+                },
+                |_| parking_lot_core::DEFAULT_UNPARK_TOKEN,
+            );
+        }
+        parked
+    }
+
     /// The real monerohash.com:9999 fingerprint, read 2026-09-13. Used as a
     /// realistic shape rather than as a live expectation — the pool rotates via
     /// Let's Encrypt, so the value will change and that is fine: nothing here
@@ -2194,10 +2228,10 @@ mod tls_tests {
 
     /// #44: proves the stream lock is *handed* to a parked submitter on
     /// release, not merely that submits happen to be fast. The test thread
-    /// holds the lock, lets a `submit_share` park on it, releases, and then
-    /// immediately asks for the lock again with a **blocking** `lock()`. A
-    /// fair lock gives it to the parked submitter first, so by the time the
-    /// test thread holds it again the share is already registered in
+    /// holds the lock, waits until a `submit_share` is parked on it, releases,
+    /// and then immediately asks for the lock again with a **blocking**
+    /// `lock()`. A fair lock gives it to the parked submitter first, so by the
+    /// time the test thread holds it again the share is already registered in
     /// `pending_shares`. An unfair lock lets the releasing thread barge
     /// straight back in — exactly what `receiver_loop` does to a submit in
     /// production — and the share is not there yet.
@@ -2206,16 +2240,23 @@ mod tls_tests {
     /// test thread's own scheduling against the handoff and flake on a loaded
     /// runner. The blocking re-lock has no such race.
     ///
-    /// The only timing dependency is the settle sleep after the submitter is
-    /// seen in flight, to let it get from `submit_share`'s entry to parked on
-    /// the lock. It can only fail in one direction: too short and the
-    /// submitter is not yet parked (still running, or still spinning in the
-    /// lock's adaptive phase), there is no handoff, and the test goes red on
-    /// a correct lock. It is very unlikely to turn a barging lock green: that
-    /// would need the test thread itself to be preempted between `drop(guard)`
-    /// and the re-lock, letting the releaser's barge land first by accident.
-    /// Review's break-test still failed this at iteration 0 on 8/8 runs
-    /// against a real barging lock, so the gate holds in practice.
+    /// "Parked" is observed, not assumed (#84). This test used to sleep 100ms
+    /// after seeing the submitter enter `submit_share` and assume it had
+    /// parked by then. Under load it sometimes had not: the submitter was
+    /// still runnable or spinning, nothing was in the lock's queue, so a
+    /// correct fair unlock had nobody to hand off to and the test thread
+    /// re-took the lock. A probe at the failure read 0 parked threads at
+    /// the release, every time. The wait is now on
+    /// `threads_parked_on_stream_lock` reaching 1, the exact precondition for
+    /// a fair handoff. Once a thread is in that queue it leaves only by being
+    /// unparked, so the old assumption is gone. Timing is not out of the
+    /// picture entirely: against a barging lock, preempting this thread between
+    /// the release and the re-lock can still let the woken submitter win an
+    /// iteration by accident (NET-07 F6), and the 10s deadline can fail on a
+    /// badly overloaded host. A lock that
+    /// never parks in `parking_lot_core` (`std::sync::Mutex`, say) fails the
+    /// "never parked" assertion instead of the handoff one; a break-test of
+    /// the handoff must use a lock that parks there but unlocks unfairly.
     #[test]
     fn a_released_stream_lock_goes_to_the_parked_submitter_not_back_to_the_releaser() {
         use std::net::TcpListener;
@@ -2237,26 +2278,34 @@ mod tls_tests {
 
         for i in 0..ITERATIONS {
             let guard = conn.stream.lock();
+            assert_eq!(
+                threads_parked_on_stream_lock(&conn),
+                0,
+                "iteration {i}: a thread was parked on the stream lock before the submitter \
+                 was spawned, so a parked count of 1 would not identify it"
+            );
 
             let submitter_conn = Arc::clone(&conn);
             let submitter = thread::spawn(move || {
                 submit_current(&submitter_conn, "j", &format!("{:08x}", i), &"a".repeat(64))
             });
 
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while conn.submits_in_flight.load(Ordering::SeqCst) == 0
-                && Instant::now() < deadline
-            {
+            // Poll for the event a fair unlock depends on: the submitter
+            // enqueued on the stream lock. Not a settle sleep (#84).
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while threads_parked_on_stream_lock(&conn) == 0 && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(
+                threads_parked_on_stream_lock(&conn),
+                1,
+                "iteration {i}: the submitter never parked on the stream lock"
+            );
+            assert_eq!(
                 conn.submits_in_flight.load(Ordering::SeqCst),
                 1,
-                "iteration {i}: the submitter never entered submit_share"
+                "iteration {i}: the submitter is not inside submit_share"
             );
-            // Settle: from entry to parked on the stream lock is a session-id
-            // read and a JSON build — microseconds. 100ms is a wide margin.
-            thread::sleep(Duration::from_millis(100));
             assert_eq!(
                 conn.pending_shares.lock().unwrap().len(),
                 i,
@@ -3659,7 +3708,16 @@ mod tls_tests {
         let submitter_conn = Arc::clone(&conn);
         let submitter =
             thread::spawn(move || submit_current(&submitter_conn, "j1", "00000000", "ff"));
-        thread::sleep(Duration::from_millis(200));
+        // Wait until it is queued on the stream lock: before that, an empty
+        // pending list would prove nothing.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while threads_parked_on_stream_lock(&conn) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the submitter never parked on the stream lock"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
 
         assert!(
             conn.pending_shares.lock().unwrap().is_empty(),

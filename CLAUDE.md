@@ -430,12 +430,10 @@
 
 ## Current task
 
-**MEM-02 — Free the previous seed's dataset before building the next (#69).**
-Completed. On a seed change the old 2 GiB dataset is dropped before the new one is built.
-Issue #69 stays open: its acceptance criterion (a measured peak-RSS reduction across a seed
-change) is not met. The one pair of measurements taken was under heavy load. Not established:
-the reduction on an idle host, live seed rotation against a pool, x86_64, and CI. See
-[`tasks/MEM-02.md`](tasks/MEM-02.md).
+**NET-15 — The #44 fairness test waits for a parked submitter instead of sleeping 100 ms (#84).**
+Completed. Test-only: the test counts threads parked on the `stream` lock and waits for one,
+instead of assuming a 100 ms sleep was enough. No production line changed. Not established:
+CI, which has not run, a full suite after the last commit, and any Linux or x86_64 run. See [`tasks/NET-15.md`](tasks/NET-15.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

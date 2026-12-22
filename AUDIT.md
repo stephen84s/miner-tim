@@ -9487,5 +9487,18 @@ against a fake pool on 127.0.0.1 that changes the seed, reports peak memory
 (macOS `peak memory footprint`, Linux `VmHWM`) and compares the hashes returned
 for the same job and nonce.
 
-**Verification:** syntax parse only. **The script has not been run on any
-platform, no memory figure has been measured, and #69 stays open.**
+**Verification:** a rehearsal on a Linux x86_64 cloud container (4 vCPU, 15 GiB,
+interpreter only), 4 threads, n=3 per arm, arms interleaved. Peak `VmHWM` in
+bytes, min / median / max:
+
+- before #91 (`5284014`): 4,643,438,592 / 4,643,471,360 / 4,643,475,456
+- after #91 (`9f88a81`): 2,462,269,440 / 2,462,343,168 / 2,462,359,552
+- `main` (`2c423c5`): 2,462,334,976 / 2,462,347,264 / 2,462,425,088
+
+128 comparisons of hashes returned for the same job and nonce, 0 mismatched.
+The first attempt failed because the fake pool ignored keepalives and the miner
+dropped it after 180 s of silence; the script now answers them.
+
+**Not established:** any figure on macOS, which is the platform MinerTim ships
+on. The script's macOS path (`/usr/bin/time -l`, `caffeinate`) has never run.
+**#69 stays open.**

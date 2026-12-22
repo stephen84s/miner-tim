@@ -92,6 +92,11 @@ def run_once(binary, log_path, threads):
             if msg["method"] == "login":
                 send({"id": msg["id"], "jsonrpc": "2.0", "error": None,
                       "result": {"id": "s1", "status": "OK", "job": job(1, "aa", threads)}})
+            elif msg["method"] == "keepalived":
+                # The miner drops a pool that is silent for 180 s, which a
+                # slow dataset build would otherwise exceed.
+                send({"id": msg["id"], "jsonrpc": "2.0", "error": None,
+                      "result": {"status": "KEEPALIVED"}})
             elif msg["method"] == "submit":
                 p = msg["params"]
                 shares[f"{p['job_id']}:{p['nonce']}"] = p["result"]

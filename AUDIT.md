@@ -9427,3 +9427,49 @@ Ledger `REVIEW_CI05.md`, final commit `57e03f5` (`git show 57e03f5:REVIEW_CI05.m
 - `make run POOL=` passes an empty first argument to the binary.
 - An unbalanced quote passes through to the binary unchanged.
 - That the patched version `555f3d1` is correct beyond the lead's matrix and the reviewer's cases; it has not been reviewed.
+
+### NET-18 (2026-12-22): Refuse an algo-less job whose blob major version is above 16 (#80)
+
+**Request / Goal**
+
+GitHub #80, partial. After the RandomX v2 fork (HF17, expected blob major version 17), pools that never send `algo` (nodejs-pool, monero-pool) would have their rx/2 jobs mined as rx/0. That yields silently wrong hashes, and the share verifier cannot catch it because both its paths are rx/0. Goal: a fail-safe guard that refuses such a job instead of mining it. Dispatching rx/2 is not part of this change.
+
+**Behaviour changes**
+
+- `job_algo_unsupported` (`src/pool_connection.rs`) now returns `blob_version_unsupported(data)` when `algo` is absent or null. That refuses a job whose blob first byte is above `MAX_RX0_BLOB_VERSION` (16). A first byte of 0x80 or more (a varint continuation) is refused too.
+- Both existing call sites pick this up unchanged: `parse_job`, and the `handle_pool_message` withdraw path added under #67. A refused job therefore also clears the current job on the withdraw path.
+- An explicit `algo` of rx/0 overrides the check, so a pool that sends `algo` is not judged by blob version.
+- A missing, non-string, odd-length or non-hex blob is not judged here. `parse_job` already rejects those.
+
+**Files Changed**
+
+From `git show --stat 8e3e51a`, one file, 102 insertions and 2 deletions:
+
+- `src/pool_connection.rs`: the constant `MAX_RX0_BLOB_VERSION`, the helper `blob_version_unsupported`, the doc comment on `job_algo_unsupported`, and the new test `algoless_job_with_unknown_blob_version_is_refused`.
+- The existing fixture `nonce_blob` changed its first byte from 0x11 to 0x10. 0x11 is 17, which the guard now refuses, so the fixture would otherwise fail for the wrong reason.
+
+No other file changed.
+
+**Verification Performed**
+
+Observed by the lead, as reported in the brief. The scribe did not re-run these.
+
+- `rtk proxy cargo test --lib pool_connection`: 108 passed, 0 failed, 1 ignored. Re-run by the lead.
+- Implementer: `rtk proxy cargo test --release`, 270 + 30 + 2 passed, no failures.
+- Implementer: `cargo clippy --all-targets --locked -- -D warnings`, clean.
+- Implementer, by hand: replacing the new call with `None` fails at the assertion "1100 (17) must be declined". Changing `>` to `>=` fails at "100000 (16) must parse". Both are break-tests of the guard.
+- Lead: `./scripts/mutants.sh 'blob_version_unsupported|job_algo_unsupported' 'pool_connection'`, 11 mutants, 11 caught, about 3 minutes.
+- The end-to-end tail of the new test (the `handle_pool_message` withdrawal of the current job) was not break-tested by hand. The mutants cover the functions it calls, not that path.
+
+**Not established**
+
+- #80 is not closed. Mining rx/2 (dispatch, and selecting rx/2 from the blob version over Stratum) remains in RX2-01's fork-day work.
+- No activation height is known. Web research on 2026-12-22 found no firm date. The best secondary signal was a tentative March 2027 for FCMP++ (HF17) from a TradingView/coinmarketcal item, and RandomX v2 planned for protocol version 17 per random.directory. These are low-quality aggregators. Nothing from getmonero.org was found, and live nodes still report fork version 16.
+- The assumption that HF17 raises the blob major version to 17 is not confirmed against a primary source. If it does not, the guard is inert, which is no worse than before this change.
+- No live pool run.
+- No JIT gate. The JIT is untouched, so `make verify-jit` was not required.
+- CI has not run on this branch at write time.
+- Process: implemented by rust-implementer on Sonnet from a plan that carried the code verbatim, so no judgment calls were left to the implementer (PROC-11). Implementer subagent tokens: 23,636.
+- Side note, not changed: while scoping, #63 (dependabot rustls 0.23.46) was found superseded, since `main` has 0.23.48. #69 stays open, because MEM-02 records that its acceptance is not met.
+
+**Review (pending): tier pr-reviewer/Sonnet; expectation sealed before spawn: finds nothing major; possible minor on wording of the refusal log, which says 'algorithm "unknown (blob major version N, no algo field)"'.**

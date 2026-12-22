@@ -1848,6 +1848,30 @@ impl RandomXVm {
         self.use_native_loop = enabled;
     }
 
+    /// Select how the native loop reads the dataset (PERF-04, #70). `false`,
+    /// the default, is the original eight `LDR`s + `PLDL1KEEP`; `true` is four
+    /// `LDNP` pairs + `PLDL1STRM`. Both hash identically.
+    ///
+    /// Takes effect at the next hash without rebuilding the VM: the JIT blob
+    /// is re-emitted from scratch for every program, so no blob compiled with
+    /// the other style outlives the call. Ignored wherever the native loop is
+    /// not used (see `set_native_loop`), including on every non-aarch64 target
+    /// and on a VM whose JIT allocation failed.
+    pub fn set_dataset_nt(&mut self, nt: bool) {
+        #[cfg(target_arch = "aarch64")]
+        if let Some(jit) = self.jit.as_mut() {
+            jit.set_dataset_nt(nt);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        let _ = nt;
+    }
+
+    /// The JIT's most recently emitted words, or `None` without a JIT.
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn jit_emitted_words(&self) -> Option<&[u32]> {
+        self.jit.as_ref().map(|j| j.emitted_words())
+    }
+
     /// Get references to the Argon2d cache and the SuperscalarHash programs.
     ///
     /// **The cache is empty for a full-mode VM.** It is read only by

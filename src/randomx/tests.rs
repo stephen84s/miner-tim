@@ -649,6 +649,49 @@ mod full_hash_tests {
         );
     }
 
+    /// `RandomXVm::set_dataset_nt` (PERF-04, #70) end to end, on one VM.
+    ///
+    /// Both dataset-read styles hash identically by design, so no hash test can
+    /// tell whether the setter reached the emitter: a no-op setter passes every
+    /// known-answer vector. This inspects the resident code after each hash
+    /// instead — default, then opted in, then back out — and pins the known
+    /// answer on each, which is also the only end-to-end anchor of the LDNP
+    /// style to a real RandomX result now that the default is the LDR style.
+    /// Doing all three on the same VM is the "no rebuild needed, no stale
+    /// blob" property.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn set_dataset_nt_switches_the_emitted_dataset_read() {
+        let expected = "639183aae1bf4c9a35884cb46b09cad9175f04efd7684e7262a0ac1c2f0b4e3f";
+        // LDNP (64-bit, signed offset) and PRFM PLDL1STRM (register offset).
+        let is_ldnp = |w: &&u32| *w & 0xFFC0_0000 == 0xA840_0000;
+        let is_strm = |w: &&u32| *w & 0xFFE0_FC1F == 0xF8A0_6801;
+
+        let mut vm_full = vm::RandomXVm::new_full(b"test key 000", test_key_000_dataset());
+        vm_full.set_native_loop(true);
+        assert!(vm_full.native_loop_effective(), "test needs the native loop");
+
+        for (step, nt) in [(None, false), (Some(true), true), (Some(false), false)] {
+            if let Some(v) = step {
+                vm_full.set_dataset_nt(v);
+            }
+            assert_eq!(
+                hex_encode(&vm_full.calculate_hash(b"This is a test")),
+                expected,
+                "dataset_nt={nt}: native-loop hash must match the reference test vector"
+            );
+            let words = vm_full.jit_emitted_words().expect("JIT allocation failed");
+            let (ldnp, strm) =
+                (words.iter().filter(is_ldnp).count(), words.iter().filter(is_strm).count());
+            let want = if nt { (4, 1) } else { (0, 0) };
+            assert_eq!(
+                (ldnp, strm),
+                want,
+                "dataset_nt={nt} (step {step:?}): resident native loop has {ldnp} LDNP / {strm} PLDL1STRM"
+            );
+        }
+    }
+
     /// Full mode must not build an Argon2d cache. `cache_memory` is read in
     /// exactly one place — `init_dataset_item`, on the `dataset == None` arm —
     /// so a VM that owns a dataset never touches it, and building one cost
@@ -1205,9 +1248,9 @@ mod native_loop_diff_tests {
 
     /// Run both paths for `iters` iterations from identical state and assert
     /// the register file, scratchpad and loop-carried state all match exactly.
-    fn assert_paths_agree(seed: u8, iters: usize, dataset: &Arc<RandomXDataset>) {
+    fn assert_paths_agree(seed: u8, iters: usize, dataset: &Arc<RandomXDataset>, nt: bool) {
         let program_bytes = make_program_bytes(seed);
-        assert_paths_agree_with(&program_bytes, seed, iters, dataset);
+        assert_paths_agree_with(&program_bytes, seed, iters, dataset, nt);
     }
 
     /// As `assert_paths_agree`, but on caller-supplied program bytes, so a test
@@ -1218,8 +1261,9 @@ mod native_loop_diff_tests {
         sp_seed: u8,
         iters: usize,
         dataset: &Arc<RandomXDataset>,
+        nt: bool,
     ) {
-        assert_native_loop_matches(program_bytes, sp_seed, iters, dataset, Reference::Interpreter);
+        assert_native_loop_matches(program_bytes, sp_seed, iters, dataset, Reference::Interpreter, nt);
     }
 
     /// Which path the native loop is compared against.
@@ -1245,6 +1289,9 @@ mod native_loop_diff_tests {
         iters: usize,
         dataset: &Arc<RandomXDataset>,
         reference: Reference,
+        // The native loop's dataset-read style (`JitCompiler::set_dataset_nt`).
+        // Every caller runs both; each must match the reference bit for bit.
+        nt: bool,
     ) {
         let (config, ma, mx, dataset_offset) = vm::derive_program_params(program_bytes);
 
@@ -1287,6 +1334,7 @@ mod native_loop_diff_tests {
         // ---- native loop ----
         vm::reset_rounding_mode_for_test();
         let mut jit = JitCompiler::new().expect("jit");
+        jit.set_dataset_nt(nt);
         jit.compile_native_loop(
             &bytecode[..RANDOMX_PROGRAM_SIZE],
             RxVersion::V1,
@@ -1316,23 +1364,23 @@ mod native_loop_diff_tests {
         // ---- compare ----
         assert_eq!(
             new_nreg.r, ref_nreg.r,
-            "seed {sp_seed}, {iters} iters: r-registers diverged"
+            "seed {sp_seed}, {iters} iters, nt={nt}: r-registers diverged"
         );
         for i in 0..4 {
             assert_eq!(
                 (new_nreg.f[i].0.to_bits(), new_nreg.f[i].1.to_bits()),
                 (ref_nreg.f[i].0.to_bits(), ref_nreg.f[i].1.to_bits()),
-                "seed {sp_seed}, {iters} iters: f[{i}] diverged"
+                "seed {sp_seed}, {iters} iters, nt={nt}: f[{i}] diverged"
             );
             assert_eq!(
                 (new_nreg.e[i].0.to_bits(), new_nreg.e[i].1.to_bits()),
                 (ref_nreg.e[i].0.to_bits(), ref_nreg.e[i].1.to_bits()),
-                "seed {sp_seed}, {iters} iters: e[{i}] diverged"
+                "seed {sp_seed}, {iters} iters, nt={nt}: e[{i}] diverged"
             );
         }
         assert!(
             new_sp == ref_sp,
-            "seed {sp_seed}, {iters} iters: scratchpad diverged"
+            "seed {sp_seed}, {iters} iters, nt={nt}: scratchpad diverged"
         );
         // D2: ma/mx are not consumed until the *following* iteration, so
         // comparing only nreg+scratchpad cannot detect an ordering error. These
@@ -1353,14 +1401,14 @@ mod native_loop_diff_tests {
                 ref_state.sp_addr0 as u64,
                 ref_state.sp_addr1 as u64
             ),
-            "seed {sp_seed}, {iters} iters: loop state (ma, mx, sp_addr0, sp_addr1) diverged"
+            "seed {sp_seed}, {iters} iters, nt={nt}: loop state (ma, mx, sp_addr0, sp_addr1) diverged"
         );
         // The rounding mode must evolve identically. An epilogue that saved and
         // restored FPCR — the C3 violation the design warns about — would pass
         // every assertion above and only surface as a wrong hash across chains.
         assert_eq!(
             native_fpcr, ref_fpcr,
-            "seed {sp_seed}, {iters} iters: final FP rounding mode diverged"
+            "seed {sp_seed}, {iters} iters, nt={nt}: final FP rounding mode diverged"
         );
     }
 
@@ -1414,11 +1462,14 @@ mod native_loop_diff_tests {
 
         // Several iterations: `ma` is XORed each pass, so only the first read
         // is at the pinned extreme, but the bound applies to every one.
-        assert_paths_agree_with(&pb, 3, 4, &ds);
-        // Also against the body JIT: if this passes while the interpreter
-        // comparison fails, the defect is in a shared instruction emitter, not
-        // in the loop scaffolding.
-        assert_native_loop_matches(&pb, 3, 4, &ds, Reference::BodyJit);
+        // Both dataset-read styles: the LDNP pairs reach the same last line.
+        for nt in [false, true] {
+            assert_paths_agree_with(&pb, 3, 4, &ds, nt);
+            // Also against the body JIT: if this passes while the interpreter
+            // comparison fails, the defect is in a shared instruction emitter,
+            // not in the loop scaffolding.
+            assert_native_loop_matches(&pb, 3, 4, &ds, Reference::BodyJit, nt);
+        }
     }
 
     /// The headline gate. N=1 cannot catch an mx-ordering error (design D2), so
@@ -1428,10 +1479,13 @@ mod native_loop_diff_tests {
         let ds = test_dataset();
         // seed 78 has dataset_offset at 99.67% of its maximum, exercising the
         // widest address arithmetic reachable; the others spread readReg0..3.
-        for seed in [1u8, 2, 7, 78] {
-            assert_paths_agree(seed, 1, &ds);
-            assert_paths_agree(seed, 2, &ds);
-            assert_paths_agree(seed, 3, &ds);
+        // Both dataset-read styles (`set_dataset_nt`): each must be bit-identical.
+        for nt in [false, true] {
+            for seed in [1u8, 2, 7, 78] {
+                assert_paths_agree(seed, 1, &ds, nt);
+                assert_paths_agree(seed, 2, &ds, nt);
+                assert_paths_agree(seed, 3, &ds, nt);
+            }
         }
     }
 
@@ -1505,7 +1559,9 @@ mod native_loop_diff_tests {
     #[test]
     fn native_loop_matches_interpreter_full_program() {
         let ds = test_dataset();
-        assert_paths_agree(11, 2048, &ds);
+        for nt in [false, true] {
+            assert_paths_agree(11, 2048, &ds, nt);
+        }
     }
 
     /// Upstream RandomX#326 through the native loop (issue #78). This is also a
@@ -1552,8 +1608,10 @@ mod native_loop_diff_tests {
         assert_eq!(ibc.src, 8, "src == dst must decode to the immediate form");
         assert_eq!(ibc.imm, 0xFFFF_FFFF_8000_0000, "imm32 0x80000000 sign-extended");
 
-        for iters in [1, 2, 3] {
-            assert_native_loop_matches(&pb, 5, iters, &ds, Reference::Interpreter);
+        for nt in [false, true] {
+            for iters in [1, 2, 3] {
+                assert_native_loop_matches(&pb, 5, iters, &ds, Reference::Interpreter, nt);
+            }
         }
     }
 }

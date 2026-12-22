@@ -9473,3 +9473,19 @@ Observed by the lead, as reported in the brief. The scribe did not re-run these.
 - Side note, not changed: while scoping, #63 (dependabot rustls 0.23.46) was found superseded, since `main` has 0.23.48. #69 stays open, because MEM-02 records that its acceptance is not met.
 
 **Review (Sonnet, round 1, pr-reviewer): mergeable, no blocker or major.** Expectation sealed before spawn: nothing major, possible minor on the refusal-log wording. Result: matched. The reviewer reproduced the 108 lib tests, the release suite and 11/11 mutants caught; traced every route into `current_job` (login result job, `job` method, `result.job`; reconnect re-runs login) and found none that skips the guard; found no other fixture with a first byte above 16. Findings, all low: `u8::from_str_radix` accepts a leading `+` (no impact, `parse_job` rejects signed hex); other rx/0 coins with a major version above 16 would be refused (Monero-only miner, explicit `algo` bypasses); the xmrig `Client.cpp` line citation was taken from #80 and not re-opened by the reviewer or by us. A post-fork algo-less pool now fails login through the NET-17 backoff and failover, which is the intended direction. Missed: nothing known. False positives: 0 (the log-wording minor was not raised). The reviewer wrote no `REVIEW_NET-18.md` ledger, so none is recorded and none needs deleting.
+
+## MEM-04 — A script to measure peak memory across a seed change (#69)
+
+**Request:** start on #69. Its code fix landed in #91 (MEM-02); what is left is
+the acceptance item, a measured peak-RSS reduction. The user noted that MinerTim
+is a Mac miner, so the figure has to come from a Mac.
+
+**Files:** `scripts/measure-seed-rss.py` (new), this entry.
+
+**Behaviour:** none in the miner. The script builds given commits, runs each
+against a fake pool on 127.0.0.1 that changes the seed, reports peak memory
+(macOS `peak memory footprint`, Linux `VmHWM`) and compares the hashes returned
+for the same job and nonce.
+
+**Verification:** syntax parse only. **The script has not been run on any
+platform, no memory figure has been measured, and #69 stays open.**

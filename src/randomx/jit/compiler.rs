@@ -1250,7 +1250,8 @@ mod tests {
         native_loop_dataset_read_census(true);
     }
 
-    /// The default (`dataset_nt` unset) is the pre-PERF-04 read: no LDNP, no
+    /// The default (`dataset_nt` never set; `JitCompiler::new()` as built) is
+    /// the pre-PERF-04 read: no LDNP, no
     /// STRM, three PLDL1KEEP (the dataset line plus the two scratchpad lines),
     /// and the eight `ldr x2, [x0, #8i]` / `eor r_i, r_i, x2` pairs exactly once.
     #[test]
@@ -1296,8 +1297,12 @@ mod tests {
                     std::array::from_fn(|_| BytecodeInstruction::new());
                 crate::randomx::vm::compile_program(&bytes, &mut usage, &mut bc, n);
                 let mut jit = JitCompiler::new().expect("JIT alloc failed");
-                // Set before the body compile too: the flag must not leak into it.
-                jit.set_dataset_nt(nt);
+                // Set before the body compile too: the flag must not leak into
+                // it. Only ever set to `true`: the `false` census runs on the
+                // constructor's default, which is what it exists to pin.
+                if nt {
+                    jit.set_dataset_nt(true);
+                }
                 jit.compile(&bc[..n], version);
                 let body = &jit.emitter.code;
                 assert_eq!(body.iter().filter(|w| is_ldnp(w)).count(), 0, "nt={nt}: body JIT emits LDNP");

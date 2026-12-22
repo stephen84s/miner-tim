@@ -75,3 +75,4 @@ Newest last.
 - **[MEM-03](MEM-03.md)** — A stale job no longer evicts the current dataset (#90). *(Completed)*
 - **[NET-17](NET-17.md)** — Fail over to backup pools after three failed reconnects (#72). *(Completed)*
 - **[CI-05](CI-05.md)** — Make-run keys inherited from the shell are ignored, and their values quoted (#93). *(Completed)*
+- **[NET-18](NET-18.md)** — Refuse an algo-less job whose blob major version is above 16 (#80; #80 stays open). *(Completed)*

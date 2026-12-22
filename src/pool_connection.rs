@@ -1914,6 +1914,24 @@ fn take_complete_lines(pending: &mut Vec<u8>) -> Result<Vec<String>, usize> {
     Ok(lines)
 }
 
+/// Highest Monero block major version this miner knows how to hash as rx/0
+/// (mainnet is on 16). HF17 (RandomX v2) raises it; see #80.
+const MAX_RX0_BLOB_VERSION: u8 = 16;
+
+/// `Some(description)` when `data["blob"]` is a hex string whose first byte
+/// exceeds [`MAX_RX0_BLOB_VERSION`]. A missing, non-string, odd or non-hex
+/// blob returns None here: `parse_job` rejects those on its own, and this
+/// check must not change what it already reports. Only the first two hex
+/// characters are inspected. A first byte >= 0x80 is a varint continuation
+/// and is therefore also refused (a version we cannot read is not rx/0).
+fn blob_version_unsupported(data: &Value) -> Option<String> {
+    let hex = data.get("blob")?.as_str()?;
+    let first = hex.get(..2)?;
+    let version = u8::from_str_radix(first, 16).ok()?;
+    (version > MAX_RX0_BLOB_VERSION)
+        .then(|| format!("unknown (blob major version {version}, no algo field)"))
+}
+
 /// The RandomX variant this miner computes. A job naming any other algorithm
 /// must not be mined: the hash would be rx/0 regardless, every share would be
 /// wrong, and the share verifier cannot notice because both of its paths
@@ -1922,9 +1940,16 @@ fn take_complete_lines(pending: &mut Vec<u8>) -> Result<Vec<String>, usize> {
 /// (Algorithm.cpp @v6.27.0 L79, L253-257), including its two `test` aliases.
 /// A non-string `algo` is refused here, whereas xmrig treats it as absent;
 /// refusing is the fail-safe direction.
+///
+/// Absent `algo` still means rx/0 for a blob whose major version is one this
+/// miner can hash (<= MAX_RX0_BLOB_VERSION); a higher version with no `algo`
+/// is refused, because after the RandomX v2 fork (HF17) pools that never send
+/// `algo` will serve rx/2 blobs and mining them as rx/0 returns wrong hashes
+/// silently (#80). xmrig derives the algorithm from the blob major version in
+/// the same case (Client.cpp @v6.27.0 L391-396).
 fn job_algo_unsupported(data: &Value) -> Option<String> {
     match data.get("algo") {
-        None | Some(Value::Null) => None,
+        None | Some(Value::Null) => blob_version_unsupported(data),
         Some(Value::String(s)) if ["rx/0", "randomx/0", "randomx", "rx", "randomx/test", "rx/test"]
             .iter().any(|a| s.eq_ignore_ascii_case(a)) => None,
         Some(Value::String(s)) => Some(s.clone()),
@@ -2133,6 +2158,80 @@ mod tls_tests {
                 "#67: algo {algo} must be reported unsupported"
             );
         }
+    }
+
+    /// #80: with no `algo`, a blob whose major version is above 16 (RandomX v2
+    /// fork, HF17) must be refused rather than mined as rx/0.
+    #[test]
+    fn algoless_job_with_unknown_blob_version_is_refused() {
+        let build = |blob: serde_json::Value, algo: Option<serde_json::Value>| {
+            let mut job = serde_json::json!({
+                "target": "ffffffff", "job_id": "j1", "seed_hash": "abcd",
+            });
+            job["blob"] = blob;
+            if let Some(a) = algo {
+                job["algo"] = a;
+            }
+            job
+        };
+        let hex = |s: &str| serde_json::json!(s);
+
+        let accepted = [
+            ("0f0f (15)", build(hex("0f0f"), None)),
+            ("100000 (16)", build(hex("100000"), None)),
+            ("0c00 (12)", build(hex("0c00"), None)),
+            ("1100 (17) with explicit rx/0", build(hex("1100"), Some(hex("rx/0")))),
+        ];
+        for (name, job) in &accepted {
+            assert!(parse_job(job, 0, false).is_some(), "#80: {name} must parse");
+            assert!(job_algo_unsupported(job).is_none(), "#80: {name} must not be reported unsupported");
+        }
+
+        let refused = [
+            ("1100 (17)", build(hex("1100"), None)),
+            ("ff00 (255)", build(hex("ff00"), None)),
+            ("8001 (varint continuation)", build(hex("8001"), None)),
+            ("1100 (17) with algo null", build(hex("1100"), Some(serde_json::json!(null)))),
+        ];
+        for (name, job) in &refused {
+            assert!(parse_job(job, 0, false).is_none(), "#80: {name} must be declined");
+            assert!(job_algo_unsupported(job).is_some(), "#80: {name} must be reported unsupported");
+        }
+
+        let not_judged = [
+            ("blob missing", {
+                let mut j = build(hex("00"), None);
+                j.as_object_mut().unwrap().remove("blob");
+                j
+            }),
+            ("blob a number", build(serde_json::json!(17), None)),
+            ("blob odd length", build(hex("1"), None)),
+            ("blob non-hex", build(hex("zz00"), None)),
+        ];
+        for (name, job) in &not_judged {
+            assert!(
+                job_algo_unsupported(job).is_none(),
+                "#80: {name} is parse_job's to reject, not the version check's"
+            );
+        }
+
+        // End to end: a refused algo-less v17 job withdraws the current job.
+        let conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+        conn.handle_pool_message(
+            r#"{"jsonrpc":"2.0","method":"job","params":{"blob":"10","job_id":"j1","target":"ffffffff","seed_hash":"00"}}"#,
+        );
+        assert_eq!(
+            conn.get_work().map(|j| j.job_id.clone()).as_deref(),
+            Some("j1"),
+            "control: an algo-less v16 job must be installed"
+        );
+        conn.handle_pool_message(
+            r#"{"jsonrpc":"2.0","method":"job","params":{"blob":"11","job_id":"j2","target":"ffffffff","seed_hash":"00"}}"#,
+        );
+        assert!(
+            conn.get_work().is_none(),
+            "#80: an algo-less v17 job must withdraw the current job"
+        );
     }
 
     /// **The wiring test**, not just the helper. PR #22 taught this repo three
@@ -4697,7 +4796,8 @@ mod tls_tests {
     }
 
     fn nonce_blob(nonce: [u8; 4]) -> Vec<u8> {
-        let mut b = vec![0x11u8; 76];
+        // first byte is the blob major version; 0x10 = 16 = current mainnet (#80)
+        let mut b = vec![0x10u8; 76];
         b[39..43].copy_from_slice(&nonce);
         b
     }

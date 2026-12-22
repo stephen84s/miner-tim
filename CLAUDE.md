@@ -430,8 +430,8 @@
 
 ## Current task
 
-**CI-05 — Ignore make-run keys inherited from the shell, and quote their values (#93).**
-Completed. `make run` ignores each `mining.conf` key that arrives from the environment, warns naming it, and stops if `make -e` replaces a conf value; `PASS` and `RIG_ID` pass literally. Not established: GNU make 4.x, a live run, and CI (no job runs `make run`). See [`tasks/CI-05.md`](tasks/CI-05.md).
+**NET-18 — Refuse an algo-less job whose blob major version is above 16 (#80, partial).**
+Completed. A job with no `algo` field and a blob major version above 16 is refused rather than mined as rx/0, so a post-fork RandomX v2 job is not silently hashed wrong; #80 stays open until rx/2 is dispatched (RX2-01). Not established: a live pool run, CI (not yet run on this branch), and the HF17 blob version of 17, which is assumed. See [`tasks/NET-18.md`](tasks/NET-18.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

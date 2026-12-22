@@ -172,6 +172,12 @@ impl Emitter {
         self.emit(0xF8A06800 | (rm << 16) | (rn << 5));
     }
 
+    /// PRFM PLDL1STRM, [Xn, Xm] (register offset). Same form as `prfm_reg`,
+    /// Rt = 1 (streaming: the line is expected to be used once).
+    pub fn prfm_reg_strm(&mut self, rn: u32, rm: u32) {
+        self.emit(0xF8A06801 | (rm << 16) | (rn << 5));
+    }
+
     /// PRFM PLDL1KEEP, [Xn, #imm] (unsigned offset, scaled by 8)
     pub fn prfm_imm(&mut self, rn: u32, byte_offset: u32) {
         debug_assert!(byte_offset.is_multiple_of(8));
@@ -206,6 +212,21 @@ impl Emitter {
         );
         let imm7 = ((byte_offset / 8) as u32) & 0x7F;
         self.emit(0x6D400000 | (imm7 << 15) | (dt2 << 10) | (rn << 5) | dt1);
+    }
+
+    /// LDNP Xt1, Xt2, [Xn, #imm] (64-bit non-temporal load pair, signed offset
+    /// scaled by 8, no writeback). `rt1 != rt2` is required: LDNP with equal
+    /// destinations is CONSTRAINED UNPREDICTABLE.
+    pub fn ldnp(&mut self, rt1: u32, rt2: u32, rn: u32, byte_offset: i32) {
+        debug_assert!(byte_offset % 8 == 0);
+        // imm7 is SIGNED 7-bit scaled by 8; +512 would mask to -512.
+        debug_assert!(
+            (-512..=504).contains(&byte_offset),
+            "LDNP imm7 out of range"
+        );
+        debug_assert!(rt1 != rt2, "LDNP with rt1 == rt2 is unpredictable");
+        let imm7 = ((byte_offset / 8) as u32) & 0x7F;
+        self.emit(0xA8400000 | (imm7 << 15) | (rt2 << 10) | (rn << 5) | rt1);
     }
 
     /// NEG Xd, Xn (= SUB Xd, XZR, Xn)
@@ -910,6 +931,42 @@ mod tests {
         let mut e = Emitter::new();
         e.prfm_imm(reg::X16, 0);
         assert_eq!(e.code[0], 0xF9800200); // prfm pldl1keep, [x16]
+    }
+
+    // Expected words from `clang -c -target arm64-apple-macos` + `objdump -d`.
+
+    #[test]
+    fn test_prfm_reg_strm() {
+        let mut e = Emitter::new();
+        e.prfm_reg_strm(reg::X22, reg::X0);
+        assert_eq!(e.code[0], 0xF8A06AC1); // prfm pldl1strm, [x22, x0]
+        let mut e = Emitter::new();
+        e.prfm_reg_strm(reg::X22, reg::X24);
+        assert_eq!(e.code[0], 0xF8B86AC1); // prfm pldl1strm, [x22, x24]
+        // and it must not be the KEEP form
+        let mut e = Emitter::new();
+        e.prfm_reg(reg::X22, reg::X0);
+        assert_eq!(e.code[0], 0xF8A06AC0); // prfm pldl1keep, [x22, x0]
+    }
+
+    #[test]
+    fn test_ldnp() {
+        let cases: [(u32, u32, u32, i32, u32); 9] = [
+            (reg::X2, reg::X3, reg::X0, 0, 0xA8400C02), // ldnp x2, x3, [x0]
+            (reg::X4, reg::X5, reg::X0, 16, 0xA8411404), // ldnp x4, x5, [x0, #16]
+            (reg::X6, reg::X7, reg::X0, 32, 0xA8421C06), // ldnp x6, x7, [x0, #32]
+            (reg::X0, reg::X1, reg::X0, 48, 0xA8430400), // ldnp x0, x1, [x0, #48]
+            (reg::X2, reg::X3, reg::X0, 8, 0xA8408C02), // ldnp x2, x3, [x0, #8]
+            (reg::X2, reg::X3, reg::X0, 24, 0xA8418C02), // ldnp x2, x3, [x0, #24]
+            (reg::X2, reg::X3, reg::X0, -8, 0xA87F8C02), // ldnp x2, x3, [x0, #-8]
+            (reg::X2, reg::X3, reg::X0, -512, 0xA8600C02), // ldnp x2, x3, [x0, #-512]
+            (reg::X2, reg::X3, reg::X0, 504, 0xA85F8C02), // ldnp x2, x3, [x0, #504]
+        ];
+        for (rt1, rt2, rn, off, want) in cases {
+            let mut e = Emitter::new();
+            e.ldnp(rt1, rt2, rn, off);
+            assert_eq!(e.code[0], want, "ldnp x{rt1}, x{rt2}, [x{rn}, #{off}]");
+        }
     }
 
     #[test]

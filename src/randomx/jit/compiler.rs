@@ -957,10 +957,23 @@ fn emit_iteration_post(e: &mut Emitter, config: &ProgramConfiguration) {
     e.eor_reg(reg::X1, r_reg(config.read_reg2), r_reg(config.read_reg3));
     e.eor_reg_w(reg::X25, reg::X25, reg::X1);
 
-    // r[i] ^= dataset[read_ptr + 8i]
-    for i in 0..8u32 {
-        e.ldr_imm(reg::X2, reg::X0, i * 8);
-        e.eor_reg(r_reg(i as usize), r_reg(i as usize), reg::X2);
+    // r[i] ^= dataset[read_ptr + 8i], read as four non-temporal pairs (the
+    // dataset line is used once; xmrig PR #3820). Destinations are dead here:
+    // x1 was consumed by the mx update above, x2..x7 are body scratch that
+    // every later reader rewrites first, and x0 (read_ptr) is overwritten only
+    // by the LAST pair — Rt == Rn is legal for LDNP, which has no writeback.
+    const PAIRS: [(u32, u32); 4] = [
+        (reg::X2, reg::X3),
+        (reg::X4, reg::X5),
+        (reg::X6, reg::X7),
+        (reg::X0, reg::X1),
+    ];
+    for (k, &(lo, hi)) in PAIRS.iter().enumerate() {
+        e.ldnp(lo, hi, reg::X0, (k as i32) * 16);
+    }
+    for (k, &(lo, hi)) in PAIRS.iter().enumerate() {
+        e.eor_reg(r_reg(2 * k), r_reg(2 * k), lo);
+        e.eor_reg(r_reg(2 * k + 1), r_reg(2 * k + 1), hi);
     }
 
     // swap(mx, ma)
@@ -970,8 +983,9 @@ fn emit_iteration_post(e: &mut Emitter, config: &ProgramConfiguration) {
 
     // Prefetch the dataset line for a later iteration, from the post-swap ma.
     // The mask is required — an unmasked address silently wastes the prefetch.
+    // PLDL1STRM, not KEEP: the line is read once, by the ldnp pairs above.
     e.and_bitmask(reg::X0, reg::X24, CACHE_LINE_ALIGN_MASK, reg::X1);
-    e.prfm_reg(reg::X22, reg::X0);
+    e.prfm_reg_strm(reg::X22, reg::X0);
 
     // scratchpad[sp_addr1 + 8i] = r[i]
     e.add_reg(reg::X0, reg::X16, reg::X27);
@@ -1176,6 +1190,51 @@ mod tests {
         let mut jit = JitCompiler::new().expect("JIT alloc failed");
         let max = crate::randomx::vm::DATASET_EXTRA_ITEMS * 64;
         jit.compile_native_loop(&bytecode, RxVersion::V1, &native_loop_test_config(), 0, 0, max);
+    }
+
+    /// PERF-04 (#70) is native-loop-only. The body JIT is the share verifier's
+    /// reference path, so it must emit neither LDNP nor PLDL1STRM — if it did,
+    /// a defect in either would hit both paths and the verifier would agree with
+    /// it. The native loop must emit exactly the 4 pairs and 1 STRM prefetch,
+    /// and its two scratchpad prefetches must stay PLDL1KEEP.
+    #[test]
+    fn ldnp_and_pldl1strm_are_native_loop_only() {
+        // LDNP (64-bit, signed offset): bits 31:22 = 1010_1000_01.
+        let is_ldnp = |w: &u32| w & 0xFFC0_0000 == 0xA840_0000;
+        // PRFM (register, LSL #0) with Rt = PLDL1STRM / PLDL1KEEP.
+        let is_strm = |w: &u32| w & 0xFFE0_FC1F == 0xF8A0_6801;
+        let is_keep = |w: &u32| w & 0xFFE0_FC1F == 0xF8A0_6800;
+
+        let mut st: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..32 {
+            let mut bytes = vec![0u8; 128 + RANDOMX_PROGRAM_SIZE_MAX * 8];
+            for b in bytes.iter_mut() {
+                st ^= st << 13;
+                st ^= st >> 7;
+                st ^= st << 17;
+                *b = st as u8;
+            }
+            for version in [RxVersion::V1, RxVersion::V2] {
+                let n = version.program_size();
+                let mut usage = [0i32; 8];
+                let mut bc: [BytecodeInstruction; RANDOMX_PROGRAM_SIZE_MAX] =
+                    std::array::from_fn(|_| BytecodeInstruction::new());
+                crate::randomx::vm::compile_program(&bytes, &mut usage, &mut bc, n);
+                let mut jit = JitCompiler::new().expect("JIT alloc failed");
+                jit.compile(&bc[..n], version);
+                let body = &jit.emitter.code;
+                assert_eq!(body.iter().filter(|w| is_ldnp(w)).count(), 0, "body JIT emits LDNP");
+                assert_eq!(body.iter().filter(|w| is_strm(w)).count(), 0, "body JIT emits PLDL1STRM");
+
+                if version == RxVersion::V1 {
+                    jit.compile_native_loop(&bc[..n], version, &native_loop_test_config(), 0, 0, 0);
+                    let nl = &jit.emitter.code;
+                    assert_eq!(nl.iter().filter(|w| is_ldnp(w)).count(), 4, "native loop LDNP count");
+                    assert_eq!(nl.iter().filter(|w| is_strm(w)).count(), 1, "native loop STRM count");
+                    assert_eq!(nl.iter().filter(|w| is_keep(w)).count(), 2, "native loop KEEP count");
+                }
+            }
+        }
     }
 
     /// Calling native-loop code through the 3-argument body ABI would

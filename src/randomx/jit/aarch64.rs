@@ -951,7 +951,11 @@ mod tests {
 
     #[test]
     fn test_ldnp() {
-        let cases: [(u32, u32, u32, i32, u32); 9] = [
+        let cases: [(u32, u32, u32, i32, u32); 11] = [
+            // a non-zero base: with rn = x0 everywhere, `rn << 5` -> `rn >> 5`
+            // survived mutation testing
+            (reg::X2, reg::X3, reg::X22, 16, 0xA8410EC2), // ldnp x2, x3, [x22, #16]
+            (reg::X6, reg::X7, reg::X16, -16, 0xA87F1E06), // ldnp x6, x7, [x16, #-16]
             (reg::X2, reg::X3, reg::X0, 0, 0xA8400C02), // ldnp x2, x3, [x0]
             (reg::X4, reg::X5, reg::X0, 16, 0xA8411404), // ldnp x4, x5, [x0, #16]
             (reg::X6, reg::X7, reg::X0, 32, 0xA8421C06), // ldnp x6, x7, [x0, #32]

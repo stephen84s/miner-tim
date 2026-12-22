@@ -467,8 +467,11 @@ fn main() {
     std::thread::sleep(Duration::from_secs(30));
 
     if mode == Mode::DatasetNt {
-        let (a, b) = mode.labels();
-        eprintln!("arms: A = {a} (dataset_nt off), B = {b} (dataset_nt on); positive diff = B faster");
+        let ((a, b), (fa, fb)) = (mode.labels(), mode.arms());
+        eprintln!(
+            "arms: A = {a} (dataset_nt {}), B = {b} (dataset_nt {}); positive diff = B faster",
+            fa.dataset_nt, fb.dataset_nt
+        );
     }
 
     // Phase 1: single thread. Most sensitive — no memory-bandwidth contention

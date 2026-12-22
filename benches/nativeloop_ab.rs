@@ -181,9 +181,12 @@ fn configure(vm: &mut RandomXVm, arm: Arm) {
 
 /// Per-pair `(ca, cb, cc, cd)` checksums: the A, B, B, A rounds in order.
 type Checks = Vec<(u64, u64, u64, u64)>;
+/// `((A native_loop_effective, A dataset_nt), (B ..., B ...))`, read back from
+/// the VMs, not from the flags passed in.
+type Effective = ((bool, bool), (bool, bool));
 /// What one thread's A/B phase yields: arm-A rates, arm-B rates, checksums,
 /// and each arm's `native_loop_effective()`.
-type PhaseOut = (Vec<f64>, Vec<f64>, Checks, (bool, bool));
+type PhaseOut = (Vec<f64>, Vec<f64>, Checks, Effective);
 
 /// Run `pairs` A-B-B-A blocks on one thread and return the per-round hashrate
 /// of each arm, as (A, B). The `base_*`/`nat_*` names are arm A/arm B; they
@@ -217,7 +220,10 @@ fn ab_phase(
     configure(&mut nat_vm, arm_b);
     // Not asserted here (a panic before the first `sync()` strands siblings);
     // returned and checked after the join, like the checksums.
-    let effective = (base_vm.native_loop_effective(), nat_vm.native_loop_effective());
+    let effective = (
+        (base_vm.native_loop_effective(), base_vm.dataset_nt()),
+        (nat_vm.native_loop_effective(), nat_vm.dataset_nt()),
+    );
 
     // 76-byte Monero-shaped blob; both arms get the identical sequence.
     let mut base_blob = vec![0u8; 76];
@@ -277,13 +283,13 @@ fn ab_phase(
 /// Panic unless each arm's VM really is on the path its label names. In
 /// `--arms nt` both arms must be on the native loop, or the dataset-read flag
 /// is inert and the run measures the body JIT against itself.
-fn assert_arms_effective(label: &str, mode: Mode, effective: (bool, bool)) {
+fn assert_arms_effective(label: &str, mode: Mode, effective: Effective) {
     let (a, b) = mode.arms();
     assert_eq!(
         effective,
-        (a.native_loop, b.native_loop),
-        "{label}: native_loop_effective() of (A, B) is not what the arms request — \
-         the run would not measure what its labels say"
+        ((a.native_loop, a.dataset_nt), (b.native_loop, b.dataset_nt)),
+        "{label}: (native_loop_effective, dataset_nt) of (A, B) is not what the arms \
+         request — the run would not measure what its labels say"
     );
 }
 

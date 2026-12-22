@@ -1866,6 +1866,17 @@ impl RandomXVm {
         let _ = nt;
     }
 
+    /// The dataset-read style the next native-loop compile will use (see
+    /// `set_dataset_nt`). `false` without a JIT and on non-aarch64 targets.
+    /// Lets a benchmark confirm which arm got which style, which a checksum
+    /// cannot: both styles hash identically.
+    pub fn dataset_nt(&self) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        return self.jit.as_ref().is_some_and(|j| j.dataset_nt());
+        #[cfg(not(target_arch = "aarch64"))]
+        false
+    }
+
     /// The JIT's most recently emitted words, or `None` without a JIT.
     #[cfg(all(test, target_arch = "aarch64"))]
     pub(crate) fn jit_emitted_words(&self) -> Option<&[u32]> {

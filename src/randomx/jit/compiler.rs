@@ -136,6 +136,11 @@ impl JitCompiler {
         self.dataset_nt = nt;
     }
 
+    /// The dataset-read style the next native-loop compile will use.
+    pub(crate) fn dataset_nt(&self) -> bool {
+        self.dataset_nt
+    }
+
     /// The words of the most recent compile, for tests that check what was
     /// actually emitted rather than what a flag says.
     #[cfg(test)]

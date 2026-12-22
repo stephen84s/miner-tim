@@ -1848,9 +1848,10 @@ impl RandomXVm {
         self.use_native_loop = enabled;
     }
 
-    /// Select how the native loop reads the dataset (PERF-04, #70). `false`,
-    /// the default, is the original eight `LDR`s + `PLDL1KEEP`; `true` is four
-    /// `LDNP` pairs + `PLDL1STRM`. Both hash identically.
+    /// Select how the native loop reads the dataset (PERF-04, #70). `true`,
+    /// the default since PERF-04, is four `LDNP` pairs + `PLDL1STRM`; `false`
+    /// selects the original eight `LDR`s + `PLDL1KEEP`, kept for the
+    /// `nativeloop_ab --arms nt` comparison. Both hash identically.
     ///
     /// Takes effect at the next hash without rebuilding the VM: the JIT blob
     /// is re-emitted from scratch for every program, so no blob compiled with
@@ -1867,7 +1868,8 @@ impl RandomXVm {
     }
 
     /// The dataset-read style the next native-loop compile will use (see
-    /// `set_dataset_nt`). `false` without a JIT and on non-aarch64 targets.
+    /// `set_dataset_nt`): `true` unless `set_dataset_nt(false)` was called.
+    /// `false` without a JIT and on non-aarch64 targets.
     /// Lets a benchmark confirm which arm got which style, which a checksum
     /// cannot: both styles hash identically.
     pub fn dataset_nt(&self) -> bool {

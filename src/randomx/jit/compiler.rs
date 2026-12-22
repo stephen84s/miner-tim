@@ -108,12 +108,13 @@ pub struct JitCompiler {
     kind: Option<CompiledKind>,
     /// How the native loop reads its per-iteration dataset line (PERF-04, #70).
     ///
-    /// `false` (the default): eight `LDR`s, each XORed straight into `r[i]`,
-    /// and a `PRFM PLDL1KEEP` for the next line — the code the native loop
-    /// emitted before PERF-04. `true`: four `LDNP` (non-temporal) pairs and a
-    /// `PRFM PLDL1STRM`, mirroring xmrig PR #3820. Both read the same 64 bytes
-    /// and must hash identically; only speed may differ, which is what the
-    /// `nativeloop_ab --arms nt` bench exists to measure.
+    /// `true` (the default since PERF-04 measured +0.90% at 11 threads): four
+    /// `LDNP` (non-temporal) pairs and a `PRFM PLDL1STRM`, mirroring xmrig PR
+    /// #3820. `false`: eight `LDR`s, each XORed straight into `r[i]`, and a
+    /// `PRFM PLDL1KEEP` for the next line — the code the native loop emitted
+    /// before PERF-04, kept so the `nativeloop_ab --arms nt` bench can still
+    /// compare the two. Both read the same 64 bytes and must hash identically;
+    /// only speed may differ.
     ///
     /// Read by `compile_native_loop` only. The body JIT ignores it.
     dataset_nt: bool,
@@ -125,11 +126,12 @@ impl JitCompiler {
             memory: JitMemory::new(JIT_CODE_SIZE)?,
             emitter: Emitter::new(),
             kind: None,
-            dataset_nt: false,
+            dataset_nt: true,
         })
     }
 
     /// Select the native loop's dataset-read style; see the `dataset_nt` field.
+    /// `true` is the default; `false` selects the original `LDR` read.
     /// Takes effect at the next `compile_native_loop` — code already resident
     /// is not rewritten.
     pub(crate) fn set_dataset_nt(&mut self, nt: bool) {
@@ -979,9 +981,10 @@ fn emit_iteration_pre(e: &mut Emitter, config: &ProgramConfiguration) {
 /// Per-iteration work after the program body: dataset read, mx/ma update,
 /// prefetches, and the register stores.
 ///
-/// `nt` selects the dataset-read style (`JitCompiler::dataset_nt`): `false`
-/// emits the pre-PERF-04 eight `LDR`s and `PLDL1KEEP`, `true` the four `LDNP`
-/// pairs and `PLDL1STRM`. Nothing else in this function depends on it.
+/// `nt` selects the dataset-read style (`JitCompiler::dataset_nt`): `true`,
+/// the default, emits the four `LDNP` pairs and `PLDL1STRM`; `false` the
+/// pre-PERF-04 eight `LDR`s and `PLDL1KEEP`. Nothing else in this function
+/// depends on it.
 fn emit_iteration_post(e: &mut Emitter, config: &ProgramConfiguration, nt: bool) {
     // read_ptr = dataset_base_with_offset + (ma & CACHE_LINE_ALIGN_MASK).
     // Captured from the PRE-update ma (design C1 / ordering hazard list).
@@ -1244,24 +1247,34 @@ mod tests {
         jit.compile_native_loop(&bytecode, RxVersion::V1, &native_loop_test_config(), 0, 0, max);
     }
 
-    /// PERF-04 (#70) is native-loop-only and opt-in. The body JIT is the share
+    /// PERF-04 (#70) is native-loop-only. The body JIT is the share
     /// verifier's reference path, so it must emit neither LDNP nor PLDL1STRM —
     /// if it did, a defect in either would hit both paths and the verifier
-    /// would agree with it. With `dataset_nt` set, the native loop must emit
-    /// exactly the 4 pairs and 1 STRM prefetch, its two scratchpad prefetches
-    /// must stay PLDL1KEEP, and the old eight-LDR read must be gone.
+    /// would agree with it. With `dataset_nt` set explicitly, the native loop
+    /// must emit exactly the 4 pairs and 1 STRM prefetch, its two scratchpad
+    /// prefetches must stay PLDL1KEEP, and the old eight-LDR read must be gone.
     #[test]
     fn ldnp_and_pldl1strm_are_native_loop_only() {
-        native_loop_dataset_read_census(true);
+        native_loop_dataset_read_census(Some(true));
     }
 
     /// The default (`dataset_nt` never set; `JitCompiler::new()` as built) is
-    /// the pre-PERF-04 read: no LDNP, no
-    /// STRM, three PLDL1KEEP (the dataset line plus the two scratchpad lines),
-    /// and the eight `ldr x2, [x0, #8i]` / `eor r_i, r_i, x2` pairs exactly once.
+    /// the LDNP read since PERF-04 made it so: 4 LDNP pairs, 1 PLDL1STRM, two
+    /// PLDL1KEEP (the scratchpad lines only) and no eight-LDR read — and still
+    /// none of it in the body JIT.
     #[test]
-    fn native_loop_default_reads_the_dataset_with_ldr_and_pldl1keep() {
-        native_loop_dataset_read_census(false);
+    fn native_loop_default_reads_the_dataset_with_ldnp_and_pldl1strm() {
+        native_loop_dataset_read_census(None);
+    }
+
+    /// `set_dataset_nt(false)` selects exactly the pre-PERF-04 read: no LDNP,
+    /// no STRM, three PLDL1KEEP (the dataset line plus the two scratchpad
+    /// lines), and the eight `ldr x2, [x0, #8i]` / `eor r_i, r_i, x2` pairs
+    /// exactly once. Now that the default is `true`, this is the test that
+    /// catches a setter that does nothing: the other two would still pass.
+    #[test]
+    fn native_loop_with_dataset_nt_off_reads_the_dataset_with_ldr_and_pldl1keep() {
+        native_loop_dataset_read_census(Some(false));
     }
 
     /// The old dataset read, as one contiguous 16-word window.
@@ -1274,7 +1287,11 @@ mod tests {
         e.code.clone()
     }
 
-    fn native_loop_dataset_read_census(nt: bool) {
+    /// `setter`: `None` builds through `JitCompiler::new()` and never calls the
+    /// setter, so it pins the constructor's default (expected: LDNP style);
+    /// `Some(v)` calls `set_dataset_nt(v)` and expects that style.
+    fn native_loop_dataset_read_census(setter: Option<bool>) {
+        let nt = setter.unwrap_or(true);
         // LDNP (64-bit, signed offset): bits 31:22 = 1010_1000_01.
         let is_ldnp = |w: &u32| w & 0xFFC0_0000 == 0xA840_0000;
         // PRFM (register, LSL #0) with Rt = PLDL1STRM / PLDL1KEEP.
@@ -1303,23 +1320,23 @@ mod tests {
                 crate::randomx::vm::compile_program(&bytes, &mut usage, &mut bc, n);
                 let mut jit = JitCompiler::new().expect("JIT alloc failed");
                 // Set before the body compile too: the flag must not leak into
-                // it. Only ever set to `true`: the `false` census runs on the
-                // constructor's default, which is what it exists to pin.
-                if nt {
-                    jit.set_dataset_nt(true);
+                // it. `None` leaves the constructor's default untouched, which
+                // is what that census exists to pin.
+                if let Some(v) = setter {
+                    jit.set_dataset_nt(v);
                 }
                 jit.compile(&bc[..n], version);
                 let body = &jit.emitter.code;
-                assert_eq!(body.iter().filter(|w| is_ldnp(w)).count(), 0, "nt={nt}: body JIT emits LDNP");
-                assert_eq!(body.iter().filter(|w| is_strm(w)).count(), 0, "nt={nt}: body JIT emits PLDL1STRM");
+                assert_eq!(body.iter().filter(|w| is_ldnp(w)).count(), 0, "setter={setter:?}: body JIT emits LDNP");
+                assert_eq!(body.iter().filter(|w| is_strm(w)).count(), 0, "setter={setter:?}: body JIT emits PLDL1STRM");
 
                 if version == RxVersion::V1 {
                     jit.compile_native_loop(&bc[..n], version, &native_loop_test_config(), 0, 0, 0);
                     let nl = &jit.emitter.code;
-                    assert_eq!(nl.iter().filter(|w| is_ldnp(w)).count(), want_ldnp, "nt={nt}: native loop LDNP count");
-                    assert_eq!(nl.iter().filter(|w| is_strm(w)).count(), want_strm, "nt={nt}: native loop STRM count");
-                    assert_eq!(nl.iter().filter(|w| is_keep(w)).count(), want_keep, "nt={nt}: native loop KEEP count");
-                    assert_eq!(ldr_windows(nl), want_ldr, "nt={nt}: native loop eight-LDR dataset read count");
+                    assert_eq!(nl.iter().filter(|w| is_ldnp(w)).count(), want_ldnp, "setter={setter:?}: native loop LDNP count");
+                    assert_eq!(nl.iter().filter(|w| is_strm(w)).count(), want_strm, "setter={setter:?}: native loop STRM count");
+                    assert_eq!(nl.iter().filter(|w| is_keep(w)).count(), want_keep, "setter={setter:?}: native loop KEEP count");
+                    assert_eq!(ldr_windows(nl), want_ldr, "setter={setter:?}: native loop eight-LDR dataset read count");
                 }
             }
         }

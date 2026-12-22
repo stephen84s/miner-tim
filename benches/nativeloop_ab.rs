@@ -1,11 +1,17 @@
 //! Paired A/B benchmark. Two arm sets, chosen with `--arms`:
 //!
-//! * default (no flag): **A = per-iteration body JIT, B = native-loop JIT**.
+//! * default (no flag): **A = per-iteration body JIT, B = native-loop JIT**
+//!   with the native loop's default dataset read, four `LDNP` pairs +
+//!   `PRFM PLDL1STRM`. PERF-04 (GitHub #70) flipped that default after an 8 h
+//!   paired A/B measured +0.90% at 11 threads; before PERF-04 this arm read
+//!   the dataset with eight `LDR`s + `PRFM PLDL1KEEP`. The label printed for
+//!   arm B names the style.
 //! * `--arms nt`: **A = native loop reading the dataset with eight `LDR`s +
-//!   `PRFM PLDL1KEEP`** (the default style), **B = native loop reading it with
-//!   four `LDNP` pairs + `PRFM PLDL1STRM`** (PERF-04, GitHub #70, opt-in via
-//!   `RandomXVm::set_dataset_nt(true)`). Both arms are full mode, on the same
-//!   dataset and the same blob sequence; only the dataset-read style differs.
+//!   `PRFM PLDL1KEEP`** (the pre-PERF-04 style, now selected with
+//!   `RandomXVm::set_dataset_nt(false)`), **B = native loop reading it with
+//!   four `LDNP` pairs + `PRFM PLDL1STRM`** (the default since PERF-04). Both
+//!   arms are full mode, on the same dataset and the same blob sequence; only
+//!   the dataset-read style differs.
 //!
 //! Run with: `cargo bench --bench nativeloop_ab -- [--arms nt] [threads] [pairs] [hashes_per_round]`
 //!
@@ -116,7 +122,8 @@ fn median(xs: &[f64]) -> f64 {
 /// Which pair of arms a run compares. Selected by `--arms`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// Default: A = body JIT, B = native loop.
+    /// Default: A = body JIT, B = native loop with the default (LDNP +
+    /// PLDL1STRM) dataset read.
     NativeVsBody,
     /// `--arms nt`: A = native loop, LDR + PLDL1KEEP; B = native loop, LDNP +
     /// PLDL1STRM.
@@ -137,9 +144,11 @@ impl Mode {
     /// for why an arm must never be inferred from a constructor default.
     fn arms(self) -> (Arm, Arm) {
         match self {
+            // `dataset_nt: true` on both: what a production VM carries since
+            // PERF-04. The body JIT arm ignores it.
             Mode::NativeVsBody => (
-                Arm { native_loop: false, dataset_nt: false },
-                Arm { native_loop: true, dataset_nt: false },
+                Arm { native_loop: false, dataset_nt: true },
+                Arm { native_loop: true, dataset_nt: true },
             ),
             Mode::DatasetNt => (
                 Arm { native_loop: true, dataset_nt: false },
@@ -148,12 +157,14 @@ impl Mode {
         }
     }
 
-    /// The printed name of `arm`, from its flags. In the default mode these are
-    /// exactly the literals this harness has always printed.
+    /// The printed name of `arm`, from its flags. A native-loop label always
+    /// names its dataset-read style: before PERF-04 the default mode printed a
+    /// bare "native loop", which then meant the LDR style.
     fn label(self, arm: Arm) -> &'static str {
         match (self, arm.native_loop, arm.dataset_nt) {
             (_, false, _) => "body JIT",
-            (Mode::NativeVsBody, true, _) => "native loop",
+            (Mode::NativeVsBody, true, true) => "native loop (ldnp+STRM)",
+            (Mode::NativeVsBody, true, false) => "native loop (ldr+KEEP)",
             (Mode::DatasetNt, true, false) => "NL ldr+KEEP",
             (Mode::DatasetNt, true, true) => "NL ldnp+STRM",
         }

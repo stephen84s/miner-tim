@@ -162,3 +162,40 @@ counts; the Mac sandbox refusal; the "10 further runs" counts (4 of each here).
 **Nothing blocks merge.** No blocker or major. F10 is a small fix worth making before the Mac run, or else
 correct the `AUDIT.md` sentence. Before merge the lead must still delete this ledger (the lint job fails while
 it is tracked) and record its sha in `AUDIT.md`.
+
+---
+
+# Round 3 (ci-reviewer, cold): 2e84a00, the fixes for F10 to F13 only
+
+Linux x86_64, stub miner, script as committed. The real miner was not re-run; its kept logs were re-read. Nothing was run on a Mac.
+
+| Finding | State |
+|---|---|
+| F10 gap at the seed change | fixed: the dropping stub exits 1 in 2 of 2 runs; `74ad810` exits 0 |
+| F11 overlap per worker | fixed: the wrong-worker stub exits 1 in 2 of 2 runs; `74ad810` exits 0 |
+| F12 `PermissionError` | fixed on the simulated macOS path: exit 1 naming the log, 3 of 3 runs; with only that fix reverted, the bare `PermissionError` returns |
+| F13 `--timeout` | fixed: 0 and -1 exit 2 |
+
+**Against the real miner.** At all three default commits the nonce starts at the thread id, steps by the thread
+count once per hash and is never reset on a job or seed change; the refused-rotation `continue` comes before the step. So keying
+`last` by worker is right. In the three logs of the author's re-run every worker's nonces are contiguous across the change.
+Swallowing `PermissionError` does not hide a live miner: `proc.wait(30)` and the second kill still follow.
+
+**Other cases.** Correct arms exit 0 (3 of 3 at 4 threads, 1 at 11 threads, 1 on the simulated macOS path). Wrong-hash,
+withheld, gap, crash, hang and single-arm cases exit 1, each for its own reason.
+
+**F14 (nit): correct arms can fail the per-worker guard if worker speeds differ a lot between runs.** One correct
+4-thread stub run had a worker with only 1 shared seed B nonce. In a simulation (300 trials per case) the default 3 arms x 3 reps
+never failed with workers up to 4x apart and reshuffled each run, and failed in 11% of trials at 6x; 1 rep at 6x nearly always failed.
+Mac core ratios were not measured. It fails loudly, after the peaks are printed, with `fewest for one worker: 0`. No change
+needed before merge; if it happens on the Mac, use more reps or raise `NEED["job2"]`.
+
+**Records.** The new `AUDIT.md` and `tasks/MEM-04.md` text is supported: the real-run figures match the kept output (328 compared,
+0 mismatched, fewest 9 and 32, three peaks), and the stub outcomes reproduce. Only one output of the "3 of 3" macOS simulation was kept;
+it reproduced 3 of 3 here.
+
+**Not checked:** anything on a real Mac (including whether `killpg` on a zombie-only group gives EPERM); a fresh real-miner run; signal handling, unchanged since round 2.
+
+## Verdict
+
+**Nothing blocks merge.** One nit (F14). Still to do before merge: delete this ledger and record its sha in `AUDIT.md`.

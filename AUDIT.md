@@ -9639,9 +9639,9 @@ The implementer read the emitter and reports the scratch registers dead at the d
 
 The user decided to make LDNP the default after seeing the +0.90% headline (user instruction, 2026-12-23). The honest framing is that the gain is small and real, measured on one machine (Apple Silicon, this host). Correctness rests on the differential tests, the JIT gate and the unchanged body-JIT verifier path.
 
-**Mutation (pending): scripts/mutants.sh 'JitCompiler::new|set_dataset_nt|emit_iteration_post' 'randomx' running; result to be recorded.**
+**Mutation (lead, final code): `./scripts/mutants.sh 'JitCompiler::new|set_dataset_nt|emit_iteration_post' 'randomx'` — 23 mutants, 23 caught, 0 missed (about 2 h).** Run on the pre-rebase head `8866ed5`; the rebase onto `174e87a` (MEM-04) added no Rust source.
 
-**Review (pending): jit-reviewer, Opus, cold, round 1; expectation to be sealed by the lead before spawn.**
+**Review (pending): jit-reviewer, Opus, cold, round 1. Expectation sealed before spawn: no blocker or major; likely minors: `ldnp`'s `rt1 != rt2` guard is a `debug_assert!` only; the old read is selectable only from tests and the bench (no CLI switch); the gain is measured on one chip; possible stale wording about the old default.**
 
 **Not Established**
 
@@ -9655,3 +9655,11 @@ The user decided to make LDNP the default after seeing the +0.90% headline (user
 - Issues: #70 is addressed by this change. This entry does not claim it closed; the lead decides. #68 and #69 timing acceptance is still unmet and untouched.
 
 Added by this entry: `AUDIT.md` (this entry), `tasks/PERF-04.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`. The gate-count edits listed under Files Changed were already on the branch.
+
+### NET-18 follow-up (2026-12-23): what primary sources say about the version-17 assumption
+
+Appended, not edited in place, because the NET-18 entry is already on `main`. Reported by an upstream-researcher agent; not re-verified by the lead.
+
+- xmrig `src/base/crypto/Coin.cpp` L83-91 returns RandomX v2 when the blob version is >= 17 ("after the FCMP++ hardfork (v17)"), and `Client.cpp` L386-397 reads the version from the blob's first byte when the pool sends no `algo`. This supports the guard's threshold of 16.
+- Not established: Monero's own source defines no HF17 (`MAX_HF_VERSION` 16, no table row), and whether nodejs-pool or monero-pool send `algo` for rx/2.
+- No activation height or date exists. The 2026-12-09 MRL discussion gave nonbinding estimates from late March to Q4 2027.

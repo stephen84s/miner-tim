@@ -9559,3 +9559,16 @@ Against the real miner on Linux (`--threads 4 --reps 1`, the same three commits)
 exit 0, 328 repeat hashes compared, 0 mismatched, at least 9 seed A and 32 seed
 B shared nonces per worker. Peak `VmHWM`: 4,643,500,032 bytes before #91,
 2,462,298,112 after, 2,462,351,360 on `main`. n=1.
+
+**Review (Opus, rounds 1 to 3, ci-reviewer, each spawned cold).** Expectation
+sealed before round 1: mergeable after minors, no blocker, with the hash
+comparison possibly weaker than stated. Round 1 (93,926 subagent tokens): not
+mergeable, one major (F1: a build with every hash wrong could pass), worse than
+expected; minors F2 to F7 and F9, nit F8. Round 2 (81,490): nothing blocking,
+minors F10 (a hash lost at the seed change went unnoticed) and F11 (overlap
+guard not per worker), nits F12 and F13, all fixed. Round 3 (70,615): nothing
+blocking, one nit, F14, not fixed: the per-worker overlap guard can fail correct
+builds if a worker's speed varies widely between runs; it fails loudly, and more
+reps or a larger `NEED["job2"]` is the remedy. False positives: none identified.
+Ledger: `git show d01c2a4:REVIEW_MEM-04.md` (branch-only; this repo squash-merges).
+CI had not run when this was written.

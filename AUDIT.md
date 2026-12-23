@@ -9577,7 +9577,7 @@ CI had not run when this was written.
 
 **Request / Goal**
 
-GitHub #70. xmrig PR #3820 (shipped in v6.27.0) changed its ARM64 RandomX dataset read to LDNP with PLDL1STRM. MinerTim's native loop read the line with eight LDR and prefetched it with PLDL1KEEP. xmrig reports about +8% on M4 base and +22% on M1 Air against its own baseline. MinerTim's baseline differs, and PERF-02 (#1) was measured null, so the gain was not assumed to transfer. Goal: measure the LDNP read on this host against the current native loop, and make it the default if it wins.
+GitHub #70. xmrig PR #3820 (shipped in v6.27.0) changed its ARM64 RandomX dataset read to LDNP with PLDL1STRM. MinerTim's native loop read the line with eight LDR and prefetched it with PLDL1KEEP. xmrig reports about +8% on M4 base and +22% on M1 Air against its own baseline; that PR also carried an early dataset prefetch, later dropped as neutral. MinerTim's baseline differs, and PERF-02 (#1) was measured null, so the gain was not assumed to transfer. Goal: measure the LDNP read on this host against the current native loop, and make it the default if it wins.
 
 **Behaviour changes**
 
@@ -9590,7 +9590,7 @@ GitHub #70. xmrig PR #3820 (shipped in v6.27.0) changed its ARM64 RandomX datase
 
 **Files Changed**
 
-From `git diff --stat main...HEAD` at `136bf19`: 11 files, 558 insertions and 71 deletions. Eight commits, oldest first: `0be44d3`, `232eaf7`, `a514996`, `fb4d495`, `739501b`, `43ce4dd`, `f0ad38b`, `136bf19`.
+Commits, oldest first (post-rebase ids): `5e13d72`, `e100899`, `34757b1`, `c9c7952`, `12ae4f5`, `ccea52e`, `eeb1956`, `5f7a50e`, plus the record commits. Line counts below are from before the rebase.
 
 - `src/randomx/jit/aarch64.rs`: 61 lines changed (the `ldnp` and `prfm_reg_strm` encoders).
 - `src/randomx/jit/compiler.rs`: 184 lines changed (`emit_iteration_post` with `nt`, `dataset_nt`, `set_dataset_nt`, the default).
@@ -9610,20 +9610,20 @@ No `miner.rs` change. The four `src/` files above are the whole of the source ch
 
 Observed by the lead on HEAD `136bf19`. The scribe did not re-run any of these.
 
-- `make verify-jit` under caffeinate: GATE PASSED, 101 tests, debug and release (was 95: +3 for the LDNP work, +2 for the switch and default tests).
-- `rtk proxy cargo test --release`: lib 275 passed, 0 failed, 4 ignored; bin 30; tests/cli 2; doc 0.
+- `make verify-jit` under caffeinate: GATE PASSED, 101 tests, debug and release (was 95; six tests added).
+- `rtk proxy cargo test --release`: lib 275 passed, 0 failed, 4 ignored; bin 30; tests/cli 2; doc 0. Run before the rebase, which brought in NET-18's `src/pool_connection.rs` change; re-run on the rebased head (see the review paragraph).
 - `cargo clippy --all-targets --release -- -D warnings`: clean.
 - Break-test (i): constructor default set back to false. `native_loop_default_reads_the_dataset_with_ldnp_and_pldl1strm` failed ("setter=None: native loop LDNP count, left 0 right 4"). `set_dataset_nt_switches_the_emitted_dataset_read` failed ("dataset_nt=true (step None): resident native loop has 0 LDNP / 0 PLDL1STRM").
 - Break-test (ii): LDNP destination order swapped in the emit loop. All four dataset-reading `native_loop_diff_tests` failed with "r-registers diverged", including with nt=None (the plain default) and nt=Some(true).
 - Both mutations were reverted. The file was identical to the backup afterwards.
 - The bench asserts each arm's style from the VM through `dataset_nt()`. The lead added the readback after seeing that swapping the two `configure()` calls would flip the sign while the checksum stayed equal, since both styles hash identically.
 
-Measurement, run by the lead with `benches/nativeloop_ab.rs --arms nt`. Arm A is the native loop with ldr and PLDL1KEEP. Arm B is ldnp and PLDL1STRM. Both run in full mode on the same dataset and blob sequence, with A-B-B-A pairing and hash checksum equality asserted. Quiet machine, caffeinate, 11 threads, 12 pairs x 256 hashes per round, about 2.75 to 3.5 minutes per run.
+Measurement, run by the lead with `benches/nativeloop_ab.rs --arms nt`, built from the commit before the default flip (`eeb1956` after rebase; the emitters are identical to the final ones). Arm A is the native loop with ldr and PLDL1KEEP. Arm B is ldnp and PLDL1STRM. Both run in full mode on the same dataset and blob sequence, with A-B-B-A pairing and hash checksum equality asserted. caffeinate, 11 threads, 12 pairs x 256 hashes per round, about 2.75 to 3.5 minutes per run. There was no A/A or swapped-arm control: arm A's VM is always allocated and warmed first, and the intervals cover run-to-run noise only.
 
 - First three runs, per-thread paired diff: +1.94% (CI +1.38..+2.50), +0.98% (+0.43..+1.54), +1.69% (+0.92..+2.46).
-- Then an 8-hour loop of back-to-back runs, stopped by the lead at 157 runs. Runs 1-127 (through 08:57 on 2026-12-23): per-thread mean **+0.90%, 95% CI +0.82..+0.98**. 124 of 127 runs were positive. Range -0.20..+2.07. Quarters +0.98, +0.99, +0.80, +0.86, with no thermal decay visible.
-- Runs 128-157 were disturbed. Per-run values reached +15.02% and fell to -2.30%. The machine appears to have been used for other work after about 09:00. These runs are **excluded from the headline**. The cutoff was chosen after seeing the variance jump; this is stated here. All 157 runs give +1.37% (CI +1.06..+1.68), reported for transparency.
-- One-thread results were null: +0.66, +0.67, +1.03, with a CI that includes 0.
+- Then an 8-hour loop of back-to-back runs, stopped by the lead at 157 runs. Runs 1-127 (through 08:57 on 2026-12-23): per-thread mean **+0.90%, 95% CI +0.82..+0.98**. 124 of 127 runs were positive. Range -0.20..+2.07. Quarters +0.98, +0.99, +0.80, +0.86, with no thermal decay visible. Run 1 was itself disturbed; runs 2-127 give the same +0.90%.
+- Runs 128-157 were disturbed. Per-run values reached +15.02% and fell to -2.30%. The machine appears to have been used for other work after about 09:00. These runs are **excluded from the headline**. The cutoff was chosen after seeing the variance jump. All 157 runs give +1.37% (CI +1.06..+1.68). The reviewer's outcome-blind filter (arm A at least 5100 H/s, spread at most 11%, thresholds also chosen after seeing the data) keeps 124 runs, all from the first 127, and gives +0.896% (CI +0.815..+0.977).
+- One thread: the first three runs were null (+0.66, +0.67, +1.03, CI including 0), but runs 1-127 give **+1.76% (CI +1.68..+1.84, 125 of 127 positive)**. Runs 128-157 give +0.18% (CI -0.10..+0.45). The one-thread gain appears to depend on machine state; it is not explained.
 - Hashes were bit-identical between the arms in every run.
 - Logs are in the lead's scratchpad at `/private/tmp/claude-501/s/430888687271/scratchpad/ab8h/`, not in the repo.
 
@@ -9639,18 +9639,17 @@ The implementer read the emitter and reports the scratch registers dead at the d
 
 The user decided to make LDNP the default after seeing the +0.90% headline (user instruction, 2026-12-23). The honest framing is that the gain is small and real, measured on one machine (Apple Silicon, this host). Correctness rests on the differential tests, the JIT gate and the unchanged body-JIT verifier path.
 
-**Mutation (lead, final code): `./scripts/mutants.sh 'JitCompiler::new|set_dataset_nt|emit_iteration_post' 'randomx'` — 23 mutants, 23 caught, 0 missed (about 2 h).** Run on the pre-rebase head `8866ed5`; the rebase onto `174e87a` (MEM-04) added no Rust source.
+**Mutation (lead): `./scripts/mutants.sh 'JitCompiler::new|set_dataset_nt|emit_iteration_post' 'randomx'` — 23 mutants, 23 caught, 0 missed (about 2 h).** cargo-mutants generates no mutant for `JitCompiler::new`, so this run did not mutate the default; break-test (i) covers that. Run before the rebase, which changed nothing under `src/randomx`.
 
-**Review (pending): jit-reviewer, Opus, cold, round 1. Expectation sealed before spawn: no blocker or major; likely minors: `ldnp`'s `rt1 != rt2` guard is a `debug_assert!` only; the old read is selectable only from tests and the bench (no CLI switch); the gain is measured on one chip; possible stale wording about the old default.**
+**Review (Opus, round 1, jit-reviewer): code mergeable, no blocker or major; seven minor findings, all errors in this record, fixed above.** Expectation sealed before spawn: no blocker or major; likely minors: `rt1 != rt2` only a `debug_assert!`, no CLI switch, one chip, stale wording. Matched on severity and stale wording; the other predicted minors were not raised. Found: the one-thread claim contradicted by the logs; the mutation run never mutating the default; a false 'rebase added no Rust source'; stale counts, shas and status; run 1 disturbed; no A/A control; xmrig's figure covering an early prefetch too; stale `DESIGN_JIT_NATIVE_LOOP.md` and bench comment. Reviewer's break-tests: default reverted, either setter doing nothing, the flag ignored, mx update moved and STRM in the body JIT all fail tests; `RandomXVm::dataset_nt()` hard-wired to true survives (nit; the bench asserts both arms). Memory ordering: safe, because the dataset is published through the cache mutex, whose acquire orders later LDNPs. Missed: nothing known. False positives: 0. Ledger: `git show e4c459c:REVIEW_PR99.md`.
 
 **Not Established**
 
 - Any measurement on a chip other than this host. The xmrig figures (+8% M4 base, +22% M1 Air) are not reproduced here.
 - A live pool run with the new default.
-- CI on this branch. The branch is not pushed.
-- The mutation run and the review on the final HEAD (both placeholders above).
+- CI results are on PR #99, not recorded here.
 - The scratch-register reading and the body-JIT byte-identity across 128 programs were the implementer's; they were not re-checked by the lead or the scribe.
-- Memory ordering: LDNP carries no address-dependency ordering guarantee. This is judged harmless because the dataset is immutable once shared. Not tested.
+- Memory ordering: LDNP carries no address-dependency ordering guarantee. Judged safe because the dataset is published through the cache mutex (see review). Not tested.
 - The headline excludes runs 128-157, chosen after seeing the variance jump.
 - Issues: #70 is addressed by this change. This entry does not claim it closed; the lead decides. #68 and #69 timing acceptance is still unmet and untouched.
 

@@ -224,10 +224,12 @@ emitters.
    for `e` at `sp_addr1 + 32 + 8i`. The conversion helper already exists as
    `emit_cvt_packed_int` (clobbers x0/x1, results in d25/d26).
 4. **Dataset read** — `AND` with `CACHE_LINE_ALIGN_MASK`, add `dataset_offset`
-   and base, 8 × `LDR`+`EOR` into `r`.
+   and base, 4 × `LDNP` pairs then 8 × `EOR` into `r` (PERF-04, #70;
+   `set_dataset_nt(false)` selects the earlier 8 × `LDR`+`EOR`).
 5. **`mx`/`ma` update and swap** — `EOR` with the two hardcoded read registers,
    then a register swap (no memory).
-6. **Prefetch** — `PRFM PLDL1KEEP` ×3 per iteration: one dataset line at
+6. **Prefetch** — three `PRFM` per iteration (PERF-04: `PLDL1STRM` for the
+   dataset line, `PLDL1KEEP` for the two scratchpad lines): one dataset line at
    `dataset_offset + (ma & CACHE_LINE_ALIGN_MASK)` **after** the swap (the mask
    is required — an unmasked address silently wastes the prefetch), plus the two
    scratchpad lines established on 2026-08-29 (two, not four — see that audit

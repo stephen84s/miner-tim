@@ -9596,19 +9596,18 @@ Commits, oldest first (post-rebase ids): `5e13d72`, `e100899`, `34757b1`, `c9c79
 - `src/randomx/jit/compiler.rs`: 184 lines changed (`emit_iteration_post` with `nt`, `dataset_nt`, `set_dataset_nt`, the default).
 - `src/randomx/vm.rs`: 37 lines changed (`RandomXVm::set_dataset_nt`, `RandomXVm::dataset_nt()`).
 - `src/randomx/tests.rs`: 111 lines changed (differential and default/switch tests).
+- `DESIGN_JIT_NATIVE_LOOP.md`: loop steps 4 and 6 updated (added after review round 1).
 - `benches/nativeloop_ab.rs`: 216 lines changed (`--arms nt`, the `dataset_nt()` readback, style labels).
 - `scripts/verify-jit.sh`: 8 lines changed (`EXPECTED_PASSES` 95 -> 101 and the count comments).
 - `.github/workflows/jit.yml`: 4 lines changed (the gate count in comments; `EXPECTED_PASSES` is read from the script).
 - `CLAUDE.md`: 2 lines changed (the gate count near L510).
 - `.claude/agents/_shared-context.md`, `.claude/agents/ci-reviewer.md`, `.claude/agents/jit-reviewer.md`: 2 lines each (the gate count).
 
-`a514996` is titled "gate count 95 -> 98". The content it sets, and the count the lead ran, is 101. The subject line is wrong, and the file contents are right.
-
 No `miner.rs` change. The four `src/` files above are the whole of the source change.
 
 **Verification Performed**
 
-Observed by the lead on HEAD `136bf19`. The scribe did not re-run any of these.
+Observed by the lead on HEAD `136bf19` (pre-rebase id; `5f7a50e` after). The scribe did not re-run any of these.
 
 - `make verify-jit` under caffeinate: GATE PASSED, 101 tests, debug and release (was 95; six tests added).
 - `rtk proxy cargo test --release`: lib 275 passed, 0 failed, 4 ignored; bin 30; tests/cli 2; doc 0. Run before the rebase, which brought in NET-18's `src/pool_connection.rs` change; re-run on the rebased head (see the review paragraph).
@@ -9621,7 +9620,7 @@ Observed by the lead on HEAD `136bf19`. The scribe did not re-run any of these.
 Measurement, run by the lead with `benches/nativeloop_ab.rs --arms nt`, built from the commit before the default flip (`eeb1956` after rebase; the emitters are identical to the final ones). Arm A is the native loop with ldr and PLDL1KEEP. Arm B is ldnp and PLDL1STRM. Both run in full mode on the same dataset and blob sequence, with A-B-B-A pairing and hash checksum equality asserted. caffeinate, 11 threads, 12 pairs x 256 hashes per round, about 2.75 to 3.5 minutes per run. There was no A/A or swapped-arm control: arm A's VM is always allocated and warmed first, and the intervals cover run-to-run noise only.
 
 - First three runs, per-thread paired diff: +1.94% (CI +1.38..+2.50), +0.98% (+0.43..+1.54), +1.69% (+0.92..+2.46).
-- Then an 8-hour loop of back-to-back runs, stopped by the lead at 157 runs. Runs 1-127 (through 08:57 on 2026-12-23): per-thread mean **+0.90%, 95% CI +0.82..+0.98**. 124 of 127 runs were positive. Range -0.20..+2.07. Quarters +0.98, +0.99, +0.80, +0.86, with no thermal decay visible. Run 1 was itself disturbed; runs 2-127 give the same +0.90%.
+- Then an 8-hour loop of back-to-back runs, stopped by the lead at 157 runs. Runs 1-127 (through 08:57 on 2026-12-23): per-thread mean **+0.90%, 95% CI +0.82..+0.98**. 124 of 127 runs were positive. Range -0.20..+2.07. Quarters of 31 runs each (the last three runs omitted) +0.98, +0.99, +0.80, +0.86, with no thermal decay visible. Run 1 was itself disturbed; runs 2-127 give the same +0.90%.
 - Runs 128-157 were disturbed. Per-run values reached +15.02% and fell to -2.30%. The machine appears to have been used for other work after about 09:00. These runs are **excluded from the headline**. The cutoff was chosen after seeing the variance jump. All 157 runs give +1.37% (CI +1.06..+1.68). The reviewer's outcome-blind filter (arm A at least 5100 H/s, spread at most 11%, thresholds also chosen after seeing the data) keeps 124 runs, all from the first 127, and gives +0.896% (CI +0.815..+0.977).
 - One thread: the first three runs were null (+0.66, +0.67, +1.03, CI including 0), but runs 1-127 give **+1.76% (CI +1.68..+1.84, 125 of 127 positive)**. Runs 128-157 give +0.18% (CI -0.10..+0.45). The one-thread gain appears to depend on machine state; it is not explained.
 - Hashes were bit-identical between the arms in every run.
@@ -9637,7 +9636,7 @@ The implementer read the emitter and reports the scratch registers dead at the d
 
 **Decision**
 
-The user decided to make LDNP the default after seeing the +0.90% headline (user instruction, 2026-12-23). The honest framing is that the gain is small and real, measured on one machine (Apple Silicon, this host). Correctness rests on the differential tests, the JIT gate and the unchanged body-JIT verifier path.
+The user decided to make LDNP the default after seeing the +0.90% headline (user instruction, 2026-12-23). The honest framing is that the gain is small, measured on one machine (Apple Silicon, this host), with intervals that cover run-to-run noise only and no A/A control. Correctness rests on the differential tests, the JIT gate and the unchanged body-JIT verifier path.
 
 **Mutation (lead): `./scripts/mutants.sh 'JitCompiler::new|set_dataset_nt|emit_iteration_post' 'randomx'` — 23 mutants, 23 caught, 0 missed (about 2 h).** cargo-mutants generates no mutant for `JitCompiler::new`, so this run did not mutate the default; break-test (i) covers that. Run before the rebase, which changed nothing under `src/randomx`.
 

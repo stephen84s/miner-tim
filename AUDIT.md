@@ -9502,3 +9502,12 @@ dropped it after 180 s of silence; the script now answers them.
 **Not established:** any figure on macOS, which is the platform MinerTim ships
 on. The script's macOS path (`/usr/bin/time -l`, `caffeinate`) has never run.
 **#69 stays open.**
+
+The release test suite also passed on the same Linux container (`cargo test
+--release` at `81c8b29`: 191 passed and 4 ignored in the library, 30 in the
+binary, 2 CLI). It was not run on macOS for this entry.
+
+A first attempt to measure on the Mac from a cloud session did not get as far as
+running the script: that Mac's Claude Code sandbox refused binding a localhost
+port and `/usr/bin/time -l` reading `kern.clockrate`. The script has to be run
+from an ordinary Terminal.

@@ -6,9 +6,9 @@ fake plaintext pool on 127.0.0.1, sends a job on seed A and then one on seed B,
 and records the process's peak memory. The share target lets every hash through,
 so each hash the miner computes comes back as a share, and hashes for the same
 job and nonce are compared across every run. The script exits non-zero if any
-differ, if a run fails, or if some arm has no nonce in common with the others on
-either seed (so a single arm always fails). Arms that are all wrong in the same
-way still agree. No real pool is contacted.
+differ, if a run fails, or if on either seed some worker of some arm has no
+nonce in common with the other arms (so a single arm always fails). Arms that are
+all wrong in the same way still agree. No real pool is contacted.
 
     python3 scripts/measure-seed-rss.py [--threads N] [--reps N] [--timeout S] [name:commit ...]
 
@@ -132,14 +132,14 @@ def run_once(binary, log_path, threads, timeout):
                 job_id = p["job_id"]
                 nonce = int.from_bytes(bytes.fromhex(p["nonce"]), "little")
                 worker = nonce % threads
-                # Every hash is a share, so a worker's nonces arrive with no
-                # gap, and on seed A they start at the worker's own number.
-                first = worker if job_id == "job1" else nonce
-                expected = last.get((job_id, worker), first - threads) + threads
+                # Every hash is a share and the miner never resets its nonce, so
+                # a worker's nonces start at its own number and have no gap,
+                # including across the seed change.
+                expected = last.get(worker, worker - threads) + threads
                 if nonce != expected:
                     raise RuntimeError(f"{job_id} worker {worker}: expected nonce {expected}, "
                                        f"got {nonce}; a hash was not submitted")
-                last[job_id, worker] = nonce
+                last[worker] = nonce
                 count[job_id][worker] += 1
                 shares[job_id, nonce] = p["result"]
                 send({"id": msg["id"], "jsonrpc": "2.0", "error": None,
@@ -163,7 +163,8 @@ def run_once(binary, log_path, threads, timeout):
                     os.kill(miner_pid, signal.SIGKILL)
                 else:
                     os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
+                # macOS may refuse to signal a group that holds only a zombie.
                 pass
             try:
                 proc.wait(30)
@@ -202,6 +203,8 @@ def main():
     arms = dict(a.split(":", 1) for a in args.arms)
     if len(arms) != len(args.arms):
         parser.error("arm names must differ")
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
 
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(signum) != signal.SIG_IGN:
@@ -259,10 +262,13 @@ def main():
     for name in arms:
         others = set().union(*(keys for other, keys in scanned.items() if other != name))
         common = scanned[name] & others
-        per_seed = [sum(job_id == wanted for job_id, _ in common) for wanted in NEED]
+        per_worker = [[sum(job_id == wanted and nonce % args.threads == worker
+                           for job_id, nonce in common) for worker in range(args.threads)]
+                      for wanted in NEED]
         print(f"  {name:12} nonces also computed by another arm: "
-              f"seed A {per_seed[0]}, seed B {per_seed[1]}")
-        unchecked = unchecked or not all(per_seed)
+              f"seed A {sum(per_worker[0])}, seed B {sum(per_worker[1])} "
+              f"(fewest for one worker: {min(per_worker[0])}, {min(per_worker[1])})")
+        unchecked = unchecked or not all(map(all, per_worker))
     print(f"repeat hashes compared: {repeats}, mismatched: {mismatched}")
     sys.exit(1 if mismatched or unchecked else 0)
 

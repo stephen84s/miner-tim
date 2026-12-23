@@ -9486,9 +9486,10 @@ is a Mac miner, so the figure has to come from a Mac.
 against a fake pool on 127.0.0.1 that changes the seed, and reports peak memory
 (macOS `peak memory footprint`, Linux `VmHWM`). Its share target lets every hash
 through, so it compares each hash computed for the same job and nonce. It fails
-on a difference, on a gap in a worker's nonces, on a withheld share, or when an
-arm has no nonce in common with the others on either seed. It cannot detect arms
-that are wrong in the same way.
+on a difference, on a gap in a worker's nonces (including across the seed
+change), on a withheld share, or when, on either seed, some worker of some arm
+has no nonce in common with the other arms. It cannot detect arms that are wrong
+in the same way.
 
 **Verification:** a rehearsal on a Linux x86_64 cloud container (4 vCPU, 15 GiB,
 interpreter only), 4 threads, n=3 per arm, arms interleaved, with the script as first written (share target
@@ -9543,3 +9544,18 @@ Against the real miner on the same Linux container, `--threads 4 --reps 1`, arms
 2,462,392,320 and 2,462,478,336 bytes. Each arm shared 36 seed A and 128 seed B
 nonces with the others; 328 repeat hashes compared, 0 mismatched, exit 0. n=1.
 The macOS path is still untested.
+
+**Round 2 fixes (F10 to F13).** The nonce check now runs on across the seed
+change, the overlap guard is per worker per seed, a `PermissionError` from
+cleanup is caught, and `--timeout` must be positive. With a stub miner (4
+threads, two arms): two correct arms exit 0 in 5 of 5 runs; a stub dropping each
+worker's first seed B hash, and one with a fast worker wrong on seed B, each
+exit 1 in 3 of 3 runs, while the script at `74ad810` exits 0 on each (one run
+each). The wrong-hash, withheld-share, gap, crash, hang and single-arm cases exit
+1; bad arguments, including `--timeout 0` and `-1`, exit 2. The simulated macOS
+path (crash case, run on Linux) exits 1 with the log path in 3 of 3 runs.
+
+Against the real miner on Linux (`--threads 4 --reps 1`, the same three commits):
+exit 0, 328 repeat hashes compared, 0 mismatched, at least 9 seed A and 32 seed
+B shared nonces per worker. Peak `VmHWM`: 4,643,500,032 bytes before #91,
+2,462,298,112 after, 2,462,351,360 on `main`. n=1.

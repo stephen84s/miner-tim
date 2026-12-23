@@ -100,3 +100,65 @@ no 180 s silence message. The cause is plausible (builds took 171 to 198 s, the 
 **Not mergeable yet.** F1 needs a fix, because #69's acceptance includes "no change to any hash" and
 this check would be cited for it. The memory measurement itself is sound on Linux. F2 and F3 should be
 fixed before the Mac run; the rest are small.
+
+---
+
+# Round 2 (ci-reviewer, cold): 74ad810
+
+Linux x86_64, 4 vCPU. Stub miner in place of the build; the real miner was not re-run (its retained logs were re-read).
+The macOS code path was run on Linux with `MAC` forced on and a stand-in for `/usr/bin/time`. Nothing was run on a Mac.
+
+## Round 1 findings
+
+| Finding | State |
+|---|---|
+| F1 every hash wrong passes | fixed: 4 of 4 runs exit 1, every compared hash mismatched; the first version still exits 0 on the same stub. Two narrower gaps remain: F10, F11 |
+| F2 withheld share invisible | fixed: exit 1, names the withheld share, also on the simulated macOS path. The log text exists at all three default commits. Both switches are pinned |
+| F3 miner outlives the script | fixed: TERM 143, HUP 129, INT 130, no survivor; TERM also on the simulated macOS path |
+| F4 no deadline | fixed: a hang exits 1 at `--timeout` |
+| F5 commits not printed | fixed |
+| F6 to F9, records and nits | fixed; the re-derived figures are below |
+
+## New findings
+
+**F10 (minor): a missing hash at the seed change is not detected.** `last` is keyed by job and
+worker, and the first seed B nonce is accepted whatever it is (lines 137-138). A stub that silently
+drops every worker's first seed B hash exits 0, 3 of 3 runs. `AUDIT.md` says the script fails "on a gap
+in a worker's nonces", which is not true there. The miner does not reset the nonce on a new job, and the
+three retained real logs have no gap across the change, so `last` can be keyed by worker alone. Tried on a copy:
+correct arms exit 0 (5 of 5), the dropping stub exits 1.
+
+**F11 (minor): the coverage guard is per seed, not per worker.** One shared nonce on a seed satisfies it.
+A contrived stub, with worker 0 far ahead on seed A and wrong for all of seed B, exits 0 with 0 mismatched, 3 of 3 runs,
+because no other arm computed worker 0's seed B nonces. The recorded run is not affected: all 128 were shared.
+A Mac with unequal cores makes uneven workers more likely; whether enough to matter is not known.
+Counting shared nonces by `nonce % threads` would close it.
+
+**F12 (nit): on macOS a miner that dies at once may give a bare `PermissionError`.** `child_of` fails, then
+`killpg` hits a group holding only a zombie, which I believe is EPERM on macOS; only `ProcessLookupError`
+is caught. Simulated: exit 1, but the final error does not name the log. Still red, nothing left running.
+
+**F13 (nit):** `--timeout 0` turns the deadline off (`alarm(0)`). By reading.
+
+## False failures considered
+
+Correct arms: exit 0 in 4 of 4 runs, and on the simulated macOS path. Verification being active changes only
+timing: each worker submits in order under the stream lock, so no false gap. The miner's 180 s silence limit is
+covered by the keepalive reply. Arms with no overlap on a seed exit 1 although correct; that is loud and documented.
+
+## Records
+
+Re-derived from the logs: 132 repeats, 100 against another build and 32 against the same one, none differing; 18 dataset
+builds, 171 to 198 s; second run 328 repeats, 0 differing; the kept failed log has 17 lines, ending in its first
+second. The MEM-02 figures and the description of the ignored test match their sources. Only the F10 sentence is overstated.
+
+## Not checked
+
+Anything on a real Mac, including `time -l` after SIGKILL and the EPERM behaviour in F12; a repeat of the real run; the test-suite
+counts; the Mac sandbox refusal; the "10 further runs" counts (4 of each here).
+
+## Verdict
+
+**Nothing blocks merge.** No blocker or major. F10 is a small fix worth making before the Mac run, or else
+correct the `AUDIT.md` sentence. Before merge the lead must still delete this ledger (the lint job fails while
+it is tracked) and record its sha in `AUDIT.md`.

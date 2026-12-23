@@ -106,6 +106,18 @@ pub struct JitCompiler {
     emitter: Emitter,
     /// ABI of the resident code; guards the `get_*_fn` transmutes.
     kind: Option<CompiledKind>,
+    /// How the native loop reads its per-iteration dataset line (PERF-04, #70).
+    ///
+    /// `true` (the default since PERF-04 measured +0.90% at 11 threads): four
+    /// `LDNP` (non-temporal) pairs and a `PRFM PLDL1STRM`, mirroring xmrig PR
+    /// #3820. `false`: eight `LDR`s, each XORed straight into `r[i]`, and a
+    /// `PRFM PLDL1KEEP` for the next line — the code the native loop emitted
+    /// before PERF-04, kept so the `nativeloop_ab --arms nt` bench can still
+    /// compare the two. Both read the same 64 bytes and must hash identically;
+    /// only speed may differ.
+    ///
+    /// Read by `compile_native_loop` only. The body JIT ignores it.
+    dataset_nt: bool,
 }
 
 impl JitCompiler {
@@ -114,7 +126,28 @@ impl JitCompiler {
             memory: JitMemory::new(JIT_CODE_SIZE)?,
             emitter: Emitter::new(),
             kind: None,
+            dataset_nt: true,
         })
+    }
+
+    /// Select the native loop's dataset-read style; see the `dataset_nt` field.
+    /// `true` is the default; `false` selects the original `LDR` read.
+    /// Takes effect at the next `compile_native_loop` — code already resident
+    /// is not rewritten.
+    pub(crate) fn set_dataset_nt(&mut self, nt: bool) {
+        self.dataset_nt = nt;
+    }
+
+    /// The dataset-read style the next native-loop compile will use.
+    pub(crate) fn dataset_nt(&self) -> bool {
+        self.dataset_nt
+    }
+
+    /// The words of the most recent compile, for tests that check what was
+    /// actually emitted rather than what a flag says.
+    #[cfg(test)]
+    pub(crate) fn emitted_words(&self) -> &[u32] {
+        &self.emitter.code
     }
 
     /// Compile a bytecode program to native ARM64 code.
@@ -795,6 +828,7 @@ impl JitCompiler {
             dataset_offset <= super::super::vm::DATASET_EXTRA_ITEMS * 64,
             "dataset_offset exceeds DATASET_EXTRA_ITEMS*64; emitted loop would read out of bounds"
         );
+        let nt = self.dataset_nt;
         {
             let e = &mut self.emitter;
             e.clear();
@@ -808,7 +842,7 @@ impl JitCompiler {
             let loop_head = e.len();
             emit_iteration_pre(e, config);
             emit_body(e, bytecode, version);
-            emit_iteration_post(e, config);
+            emit_iteration_post(e, config, nt);
             // counter -= 1; branch back while non-zero
             e.subs_imm(reg::X28, reg::X28, 1);
             let rel = loop_head as i32 - e.len() as i32;
@@ -946,7 +980,12 @@ fn emit_iteration_pre(e: &mut Emitter, config: &ProgramConfiguration) {
 
 /// Per-iteration work after the program body: dataset read, mx/ma update,
 /// prefetches, and the register stores.
-fn emit_iteration_post(e: &mut Emitter, config: &ProgramConfiguration) {
+///
+/// `nt` selects the dataset-read style (`JitCompiler::dataset_nt`): `true`,
+/// the default, emits the four `LDNP` pairs and `PLDL1STRM`; `false` the
+/// pre-PERF-04 eight `LDR`s and `PLDL1KEEP`. Nothing else in this function
+/// depends on it.
+fn emit_iteration_post(e: &mut Emitter, config: &ProgramConfiguration, nt: bool) {
     // read_ptr = dataset_base_with_offset + (ma & CACHE_LINE_ALIGN_MASK).
     // Captured from the PRE-update ma (design C1 / ordering hazard list).
     e.and_bitmask(reg::X0, reg::X24, CACHE_LINE_ALIGN_MASK, reg::X1);
@@ -957,10 +996,31 @@ fn emit_iteration_post(e: &mut Emitter, config: &ProgramConfiguration) {
     e.eor_reg(reg::X1, r_reg(config.read_reg2), r_reg(config.read_reg3));
     e.eor_reg_w(reg::X25, reg::X25, reg::X1);
 
-    // r[i] ^= dataset[read_ptr + 8i]
-    for i in 0..8u32 {
-        e.ldr_imm(reg::X2, reg::X0, i * 8);
-        e.eor_reg(r_reg(i as usize), r_reg(i as usize), reg::X2);
+    if nt {
+        // r[i] ^= dataset[read_ptr + 8i], read as four non-temporal pairs (the
+        // dataset line is used once; xmrig PR #3820). Destinations are dead here:
+        // x1 was consumed by the mx update above, x2..x7 are body scratch that
+        // every later reader rewrites first, and x0 (read_ptr) is overwritten only
+        // by the LAST pair — Rt == Rn is legal for LDNP, which has no writeback.
+        const PAIRS: [(u32, u32); 4] = [
+            (reg::X2, reg::X3),
+            (reg::X4, reg::X5),
+            (reg::X6, reg::X7),
+            (reg::X0, reg::X1),
+        ];
+        for (k, &(lo, hi)) in PAIRS.iter().enumerate() {
+            e.ldnp(lo, hi, reg::X0, (k as i32) * 16);
+        }
+        for (k, &(lo, hi)) in PAIRS.iter().enumerate() {
+            e.eor_reg(r_reg(2 * k), r_reg(2 * k), lo);
+            e.eor_reg(r_reg(2 * k + 1), r_reg(2 * k + 1), hi);
+        }
+    } else {
+        // r[i] ^= dataset[read_ptr + 8i]
+        for i in 0..8u32 {
+            e.ldr_imm(reg::X2, reg::X0, i * 8);
+            e.eor_reg(r_reg(i as usize), r_reg(i as usize), reg::X2);
+        }
     }
 
     // swap(mx, ma)
@@ -971,7 +1031,12 @@ fn emit_iteration_post(e: &mut Emitter, config: &ProgramConfiguration) {
     // Prefetch the dataset line for a later iteration, from the post-swap ma.
     // The mask is required — an unmasked address silently wastes the prefetch.
     e.and_bitmask(reg::X0, reg::X24, CACHE_LINE_ALIGN_MASK, reg::X1);
-    e.prfm_reg(reg::X22, reg::X0);
+    if nt {
+        // PLDL1STRM, not KEEP: the line is read once, by the ldnp pairs above.
+        e.prfm_reg_strm(reg::X22, reg::X0);
+    } else {
+        e.prfm_reg(reg::X22, reg::X0);
+    }
 
     // scratchpad[sp_addr1 + 8i] = r[i]
     e.add_reg(reg::X0, reg::X16, reg::X27);
@@ -1089,8 +1154,11 @@ mod tests {
         emit_iteration_pre(&mut e, &config);
         let iter_pre = e.len();
         e.clear();
-        emit_iteration_post(&mut e, &config);
+        emit_iteration_post(&mut e, &config, false);
         let iter_post = e.len();
+        e.clear();
+        emit_iteration_post(&mut e, &config, true);
+        let iter_post_nt = e.len();
         e.clear();
         emit_body(&mut e, &bytecode[..RANDOMX_PROGRAM_SIZE_MAX], RxVersion::V1);
         let body = e.len();
@@ -1103,7 +1171,8 @@ mod tests {
         println!(
             "body-JIT blob: prologue={prologue} body={body} epilogue={epilogue} \
              (executed {ITERS_PER_HASH}x/hash)\n\
-             native loop:   pre={iter_pre} post={iter_post} +2 (subs/b.ne)\n\
+             native loop:   pre={iter_pre} post={iter_post} +2 (subs/b.ne) \
+             [post={iter_post_nt} with dataset_nt]\n\
              ELIMINATED per hash: {eliminated} words of register save/restore\n\
              ADDED per hash:      {added} words replacing Rust loop code"
         );
@@ -1117,7 +1186,7 @@ mod tests {
              the native loop's premise no longer holds"
         );
         assert!(
-            iter_pre > 0 && iter_post > 0,
+            iter_pre > 0 && iter_post > 0 && iter_post_nt > 0,
             "native loop emits no per-iteration work — it cannot be correct"
         );
     }
@@ -1176,6 +1245,101 @@ mod tests {
         let mut jit = JitCompiler::new().expect("JIT alloc failed");
         let max = crate::randomx::vm::DATASET_EXTRA_ITEMS * 64;
         jit.compile_native_loop(&bytecode, RxVersion::V1, &native_loop_test_config(), 0, 0, max);
+    }
+
+    /// PERF-04 (#70) is native-loop-only. The body JIT is the share
+    /// verifier's reference path, so it must emit neither LDNP nor PLDL1STRM —
+    /// if it did, a defect in either would hit both paths and the verifier
+    /// would agree with it. With `dataset_nt` set explicitly, the native loop
+    /// must emit exactly the 4 pairs and 1 STRM prefetch, its two scratchpad
+    /// prefetches must stay PLDL1KEEP, and the old eight-LDR read must be gone.
+    #[test]
+    fn ldnp_and_pldl1strm_are_native_loop_only() {
+        native_loop_dataset_read_census(Some(true));
+    }
+
+    /// The default (`dataset_nt` never set; `JitCompiler::new()` as built) is
+    /// the LDNP read since PERF-04 made it so: 4 LDNP pairs, 1 PLDL1STRM, two
+    /// PLDL1KEEP (the scratchpad lines only) and no eight-LDR read — and still
+    /// none of it in the body JIT.
+    #[test]
+    fn native_loop_default_reads_the_dataset_with_ldnp_and_pldl1strm() {
+        native_loop_dataset_read_census(None);
+    }
+
+    /// `set_dataset_nt(false)` selects exactly the pre-PERF-04 read: no LDNP,
+    /// no STRM, three PLDL1KEEP (the dataset line plus the two scratchpad
+    /// lines), and the eight `ldr x2, [x0, #8i]` / `eor r_i, r_i, x2` pairs
+    /// exactly once. Now that the default is `true`, this is the test that
+    /// catches a setter that does nothing: the other two would still pass.
+    #[test]
+    fn native_loop_with_dataset_nt_off_reads_the_dataset_with_ldr_and_pldl1keep() {
+        native_loop_dataset_read_census(Some(false));
+    }
+
+    /// The old dataset read, as one contiguous 16-word window.
+    fn ldr_dataset_read_words() -> Vec<u32> {
+        let mut e = Emitter::new();
+        for i in 0..8u32 {
+            e.ldr_imm(reg::X2, reg::X0, i * 8);
+            e.eor_reg(r_reg(i as usize), r_reg(i as usize), reg::X2);
+        }
+        e.code.clone()
+    }
+
+    /// `setter`: `None` builds through `JitCompiler::new()` and never calls the
+    /// setter, so it pins the constructor's default (expected: LDNP style);
+    /// `Some(v)` calls `set_dataset_nt(v)` and expects that style.
+    fn native_loop_dataset_read_census(setter: Option<bool>) {
+        let nt = setter.unwrap_or(true);
+        // LDNP (64-bit, signed offset): bits 31:22 = 1010_1000_01.
+        let is_ldnp = |w: &u32| w & 0xFFC0_0000 == 0xA840_0000;
+        // PRFM (register, LSL #0) with Rt = PLDL1STRM / PLDL1KEEP.
+        let is_strm = |w: &u32| w & 0xFFE0_FC1F == 0xF8A0_6801;
+        let is_keep = |w: &u32| w & 0xFFE0_FC1F == 0xF8A0_6800;
+        let ldr_read = ldr_dataset_read_words();
+        let ldr_windows =
+            |code: &[u32]| code.windows(ldr_read.len()).filter(|w| *w == &ldr_read[..]).count();
+        let (want_ldnp, want_strm, want_keep, want_ldr) =
+            if nt { (4, 1, 2, 0) } else { (0, 0, 3, 1) };
+
+        let mut st: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..32 {
+            let mut bytes = vec![0u8; 128 + RANDOMX_PROGRAM_SIZE_MAX * 8];
+            for b in bytes.iter_mut() {
+                st ^= st << 13;
+                st ^= st >> 7;
+                st ^= st << 17;
+                *b = st as u8;
+            }
+            for version in [RxVersion::V1, RxVersion::V2] {
+                let n = version.program_size();
+                let mut usage = [0i32; 8];
+                let mut bc: [BytecodeInstruction; RANDOMX_PROGRAM_SIZE_MAX] =
+                    std::array::from_fn(|_| BytecodeInstruction::new());
+                crate::randomx::vm::compile_program(&bytes, &mut usage, &mut bc, n);
+                let mut jit = JitCompiler::new().expect("JIT alloc failed");
+                // Set before the body compile too: the flag must not leak into
+                // it. `None` leaves the constructor's default untouched, which
+                // is what that census exists to pin.
+                if let Some(v) = setter {
+                    jit.set_dataset_nt(v);
+                }
+                jit.compile(&bc[..n], version);
+                let body = &jit.emitter.code;
+                assert_eq!(body.iter().filter(|w| is_ldnp(w)).count(), 0, "setter={setter:?}: body JIT emits LDNP");
+                assert_eq!(body.iter().filter(|w| is_strm(w)).count(), 0, "setter={setter:?}: body JIT emits PLDL1STRM");
+
+                if version == RxVersion::V1 {
+                    jit.compile_native_loop(&bc[..n], version, &native_loop_test_config(), 0, 0, 0);
+                    let nl = &jit.emitter.code;
+                    assert_eq!(nl.iter().filter(|w| is_ldnp(w)).count(), want_ldnp, "setter={setter:?}: native loop LDNP count");
+                    assert_eq!(nl.iter().filter(|w| is_strm(w)).count(), want_strm, "setter={setter:?}: native loop STRM count");
+                    assert_eq!(nl.iter().filter(|w| is_keep(w)).count(), want_keep, "setter={setter:?}: native loop KEEP count");
+                    assert_eq!(ldr_windows(nl), want_ldr, "setter={setter:?}: native loop eight-LDR dataset read count");
+                }
+            }
+        }
     }
 
     /// Calling native-loop code through the 3-argument body ABI would

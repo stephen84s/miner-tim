@@ -430,8 +430,8 @@
 
 ## Current task
 
-**MEM-04 — A script to measure peak memory across a seed change (#69).**
-Blocked on a macOS measurement. The script has been run on Linux x86_64 only; #69 stays open until the figure is measured on a Mac. See [`tasks/MEM-04.md`](tasks/MEM-04.md).
+**PERF-04 — The native loop reads the dataset with LDNP and PLDL1STRM, now the default (#70).**
+Completed. The native loop's dataset read is LDNP pairs with a PLDL1STRM prefetch, the default since `JitCompiler::new()`; `nt=false` keeps the old LDR read for the bench. Measured +0.90% on this host (127 runs, CI +0.82..+0.98); not established: other chips, a live pool run, an A/A control. See [`tasks/PERF-04.md`](tasks/PERF-04.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the
@@ -507,7 +507,7 @@ crash — it silently returns wrong hashes and the pool rejects the shares.
 
 The gate that does cover it is `scripts/verify-jit.sh` — run by the `jit-macos`
 and `jit-linux-arm` CI jobs, and available locally through the two
-`make verify-jit*` targets: 95 tests — the JIT unit tests, the native-loop
+`make verify-jit*` targets: 101 tests — the JIT unit tests, the native-loop
 differential tests against the interpreter, and the known-answer vectors — in
 **both** the debug and release profiles. Debug matters because the native
 loop's `debug_assert!` guards (imm12/imm7 ranges, the CBRANCH forward-target

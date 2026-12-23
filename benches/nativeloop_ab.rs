@@ -1,6 +1,23 @@
-//! Paired A/B benchmark: native-loop JIT vs the per-iteration body JIT.
+//! Paired A/B benchmark. Two arm sets, chosen with `--arms`:
 //!
-//! Run with: `cargo bench --bench nativeloop_ab -- [threads] [pairs] [hashes_per_round]`
+//! * default (no flag): **A = per-iteration body JIT, B = native-loop JIT**
+//!   with the native loop's default dataset read, four `LDNP` pairs +
+//!   `PRFM PLDL1STRM`. PERF-04 (GitHub #70) flipped that default after an 8 h
+//!   paired A/B measured +0.90% at 11 threads; before PERF-04 this arm read
+//!   the dataset with eight `LDR`s + `PRFM PLDL1KEEP`. The label printed for
+//!   arm B names the style.
+//! * `--arms nt`: **A = native loop reading the dataset with eight `LDR`s +
+//!   `PRFM PLDL1KEEP`** (the pre-PERF-04 style, now selected with
+//!   `RandomXVm::set_dataset_nt(false)`), **B = native loop reading it with
+//!   four `LDNP` pairs + `PRFM PLDL1STRM`** (the default since PERF-04). Both
+//!   arms are full mode, on the same dataset and the same blob sequence; only
+//!   the dataset-read style differs.
+//!
+//! Run with: `cargo bench --bench nativeloop_ab -- [--arms nt] [threads] [pairs] [hashes_per_round]`
+//!
+//! **Sign convention, both modes:** every paired diff is `(B - A) / A`, so a
+//! positive figure means arm B is faster. The `--arms nt` output prints this
+//! with the arm labels spelled out.
 //!
 //! # Why this harness exists
 //!
@@ -102,19 +119,96 @@ fn median(xs: &[f64]) -> f64 {
     }
 }
 
+/// Which pair of arms a run compares. Selected by `--arms`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Default: A = body JIT, B = native loop with the default (LDNP +
+    /// PLDL1STRM) dataset read.
+    NativeVsBody,
+    /// `--arms nt`: A = native loop, LDR + PLDL1KEEP; B = native loop, LDNP +
+    /// PLDL1STRM.
+    DatasetNt,
+}
+
+/// One arm: the VM flags it runs with. Its label is *derived* from these flags
+/// (`label`), never written down separately, so the printed name of an arm is
+/// always what that arm's VM was configured to do.
+#[derive(Clone, Copy)]
+struct Arm {
+    native_loop: bool,
+    dataset_nt: bool,
+}
+
+impl Mode {
+    /// `(A, B)`. Every flag is set explicitly on both arms — see `ab_phase`
+    /// for why an arm must never be inferred from a constructor default.
+    fn arms(self) -> (Arm, Arm) {
+        match self {
+            // `dataset_nt: true` on both: what a production VM carries since
+            // PERF-04. The body JIT arm ignores it.
+            Mode::NativeVsBody => (
+                Arm { native_loop: false, dataset_nt: true },
+                Arm { native_loop: true, dataset_nt: true },
+            ),
+            Mode::DatasetNt => (
+                Arm { native_loop: true, dataset_nt: false },
+                Arm { native_loop: true, dataset_nt: true },
+            ),
+        }
+    }
+
+    /// The printed name of `arm`, from its flags. A native-loop label always
+    /// names its dataset-read style: before PERF-04 the default mode printed a
+    /// bare "native loop", which then meant the LDR style.
+    fn label(self, arm: Arm) -> &'static str {
+        match (self, arm.native_loop, arm.dataset_nt) {
+            (_, false, _) => "body JIT",
+            (Mode::NativeVsBody, true, true) => "native loop (ldnp+STRM)",
+            (Mode::NativeVsBody, true, false) => "native loop (ldr+KEEP)",
+            (Mode::DatasetNt, true, false) => "NL ldr+KEEP",
+            (Mode::DatasetNt, true, true) => "NL ldnp+STRM",
+        }
+    }
+
+    fn labels(self) -> (&'static str, &'static str) {
+        let (a, b) = self.arms();
+        (self.label(a), self.label(b))
+    }
+
+    /// The sign-convention line. Printed only for `--arms nt`, so the default
+    /// mode's output differs from before PERF-04 only in arm B's label.
+    fn print_sign(self) {
+        if self == Mode::DatasetNt {
+            let (a, b) = self.labels();
+            println!("  sign         : diff = (B - A) / A; positive = B ({b}) faster than A ({a})");
+        }
+    }
+}
+
+fn configure(vm: &mut RandomXVm, arm: Arm) {
+    vm.set_native_loop(arm.native_loop);
+    vm.set_dataset_nt(arm.dataset_nt);
+}
+
 /// Per-pair `(ca, cb, cc, cd)` checksums: the A, B, B, A rounds in order.
 type Checks = Vec<(u64, u64, u64, u64)>;
-/// What one thread's A/B phase yields: baseline rates, native rates, checksums.
-type PhaseOut = (Vec<f64>, Vec<f64>, Checks);
+/// `((A native_loop_effective, A dataset_nt), (B ..., B ...))`, read back from
+/// the VMs, not from the flags passed in.
+type Effective = ((bool, bool), (bool, bool));
+/// What one thread's A/B phase yields: arm-A rates, arm-B rates, checksums,
+/// and each arm's `native_loop_effective()`.
+type PhaseOut = (Vec<f64>, Vec<f64>, Checks, Effective);
 
 /// Run `pairs` A-B-B-A blocks on one thread and return the per-round hashrate
-/// of each arm, as (baseline, native).
+/// of each arm, as (A, B). The `base_*`/`nat_*` names are arm A/arm B; they
+/// date from when the only mode was body JIT vs native loop.
 fn ab_phase(
     dataset: &Arc<RandomXDataset>,
     tid: usize,
     pairs: usize,
     hashes: usize,
     barrier: Option<&Barrier>,
+    mode: Mode,
 ) -> PhaseOut {
     // Wait before a round, never during one: `round()` takes its own
     // `Instant::now()` as its first statement, so a barrier here is outside
@@ -124,16 +218,23 @@ fn ab_phase(
             b.wait();
         }
     };
+    let (arm_a, arm_b) = mode.arms();
     let mut base_vm = RandomXVm::new_full(KEY, dataset.clone());
-    // BOTH arms set the flag explicitly. Relying on the constructor default for
+    // BOTH arms set every flag explicitly (`configure`). Relying on the constructor default for
     // the baseline is what broke this harness once already: it was written when
     // the default was `false`, then stage D flipped the default to `true` in the
     // same commit, so the "baseline" silently became a second native-loop arm
     // and the benchmark measured the native loop against itself (~-0.02%).
     // Never infer an arm from a default that another commit can move.
-    base_vm.set_native_loop(false);
+    configure(&mut base_vm, arm_a);
     let mut nat_vm = RandomXVm::new_full(KEY, dataset.clone());
-    nat_vm.set_native_loop(true);
+    configure(&mut nat_vm, arm_b);
+    // Not asserted here (a panic before the first `sync()` strands siblings);
+    // returned and checked after the join, like the checksums.
+    let effective = (
+        (base_vm.native_loop_effective(), base_vm.dataset_nt()),
+        (nat_vm.native_loop_effective(), nat_vm.dataset_nt()),
+    );
 
     // 76-byte Monero-shaped blob; both arms get the identical sequence.
     let mut base_blob = vec![0u8; 76];
@@ -187,17 +288,31 @@ fn ab_phase(
         base_rates.push(h / td);
     }
 
-    (base_rates, nat_rates, checks)
+    (base_rates, nat_rates, checks, effective)
+}
+
+/// Panic unless each arm's VM really is on the path its label names. In
+/// `--arms nt` both arms must be on the native loop, or the dataset-read flag
+/// is inert and the run measures the body JIT against itself.
+fn assert_arms_effective(label: &str, mode: Mode, effective: Effective) {
+    let (a, b) = mode.arms();
+    assert_eq!(
+        effective,
+        ((a.native_loop, a.dataset_nt), (b.native_loop, b.dataset_nt)),
+        "{label}: (native_loop_effective, dataset_nt) of (A, B) is not what the arms \
+         request — the run would not measure what its labels say"
+    );
 }
 
 /// Panic if any pair's two arms disagreed. Called only after every thread has
 /// joined, so it can never strand a sibling inside `Barrier::wait()`.
-fn assert_arms_agree(label: &str, checks: &Checks) {
+fn assert_arms_agree(label: &str, mode: Mode, checks: &Checks) {
+    let (a, b) = mode.labels();
     for (i, (ca, cb, cc, cd)) in checks.iter().enumerate() {
         assert_eq!(
             (ca, cc),
             (cb, cd),
-            "{label}: native loop and body JIT produced different hashes in pair \
+            "{label}: {b} and {a} produced different hashes in pair \
              {i} — this is a correctness failure, not a benchmark result"
         );
     }
@@ -221,7 +336,7 @@ fn assert_arms_agree(label: &str, checks: &Checks) {
 ///     measured in the same round sequence, so this is a real within-run test
 ///     rather than the difference of two point estimates;
 ///   * mean *and* median, so one straggling round cannot carry the verdict.
-fn spread_report(results: &[(Vec<f64>, Vec<f64>)]) {
+fn spread_report(results: &[(Vec<f64>, Vec<f64>)], mode: Mode) {
     // Range over mean, per round, across threads. Deliberately NOT called a
     // coefficient of variation: range/mean is not sd/mean. It is used because
     // the quantity of interest is how far the slowest thread lags the fastest —
@@ -254,8 +369,9 @@ fn spread_report(results: &[(Vec<f64>, Vec<f64>)]) {
     let (d_mean, d_ci) = mean_ci95(&paired);
 
     println!("\n=== across-thread spread within a round (barrier tail-idle check) ===");
-    println!("  body JIT     : range/mean  mean {b_mean:5.2}%   median {:5.2}%", median(&b));
-    println!("  native loop  : range/mean  mean {n_mean:5.2}%   median {:5.2}%", median(&n));
+    let (la, lb) = mode.labels();
+    println!("  {la:<13}: range/mean  mean {b_mean:5.2}%   median {:5.2}%", median(&b));
+    println!("  {lb:<13}: range/mean  mean {n_mean:5.2}%   median {:5.2}%", median(&n));
     println!(
         "  asymmetry    : {d_mean:+.2} pp  (95% CI {:+.2} .. {:+.2} pp, paired over n={} rounds)",
         d_mean - d_ci,
@@ -268,6 +384,9 @@ fn spread_report(results: &[(Vec<f64>, Vec<f64>)]) {
         "no asymmetry detectable within this run (CI includes 0)"
     };
     println!("  verdict      : {verdict}");
+    if mode == Mode::DatasetNt {
+        println!("  sign         : asymmetry = B ({lb}) minus A ({la}), in pp");
+    }
     println!(
         "  note         : a within-run test. One run's verdict does not establish\n\
          \x20                the absence of a systematic effect: this figure has been\n\
@@ -280,7 +399,7 @@ fn spread_report(results: &[(Vec<f64>, Vec<f64>)]) {
     );
 }
 
-fn report(label: &str, base: &[f64], nat: &[f64]) {
+fn report(label: &str, mode: Mode, base: &[f64], nat: &[f64]) {
     let diffs: Vec<f64> = base
         .iter()
         .zip(nat.iter())
@@ -290,17 +409,19 @@ fn report(label: &str, base: &[f64], nat: &[f64]) {
     let base_mean = base.iter().sum::<f64>() / base.len() as f64;
     let nat_mean = nat.iter().sum::<f64>() / nat.len() as f64;
 
+    let (la, lb) = mode.labels();
     println!("\n=== {label} ===");
-    println!("  body JIT     : mean {base_mean:8.1} H/s   median {:8.1}", median(base));
-    println!("  native loop  : mean {nat_mean:8.1} H/s   median {:8.1}", median(nat));
+    println!("  {la:<13}: mean {base_mean:8.1} H/s   median {:8.1}", median(base));
+    println!("  {lb:<13}: mean {nat_mean:8.1} H/s   median {:8.1}", median(nat));
+    mode.print_sign();
     println!("  paired diff  : {mean_d:+.2}%  (95% CI {:+.2}% .. {:+.2}%, n={})",
              mean_d - ci, mean_d + ci, diffs.len());
     let verdict = if (mean_d - ci) > 0.0 {
-        "native loop FASTER (CI excludes 0)"
+        format!("{lb} FASTER (CI excludes 0)")
     } else if (mean_d + ci) < 0.0 {
-        "native loop SLOWER (CI excludes 0)"
+        format!("{lb} SLOWER (CI excludes 0)")
     } else {
-        "NO MEASURABLE DIFFERENCE (CI includes 0)"
+        "NO MEASURABLE DIFFERENCE (CI includes 0)".to_string()
     };
     println!("  verdict      : {verdict}");
     print!("  per-pair-diff:");
@@ -312,7 +433,31 @@ fn report(label: &str, base: &[f64], nat: &[f64]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let pos: Vec<&String> = args[1..].iter().filter(|a| !a.starts_with('-')).collect();
+    // `--arms <v>` / `--arms=<v>` is pulled out BEFORE the positionals are
+    // collected: its value does not start with '-', so left in place it would
+    // be read as `threads` and shift every other argument.
+    let mut mode = Mode::NativeVsBody;
+    let mut rest: Vec<&String> = Vec::new();
+    let mut it = args[1..].iter();
+    while let Some(a) = it.next() {
+        let value = if a == "--arms" {
+            Some(it.next().map(String::as_str).unwrap_or_else(|| {
+                eprintln!("--arms needs a value: --arms nt");
+                std::process::exit(2)
+            }))
+        } else {
+            a.strip_prefix("--arms=")
+        };
+        match value {
+            Some("nt") => mode = Mode::DatasetNt,
+            Some(v) => {
+                eprintln!("unknown --arms value {v:?}; the only one is `nt`");
+                std::process::exit(2)
+            }
+            None => rest.push(a),
+        }
+    }
+    let pos: Vec<&String> = rest.into_iter().filter(|a| !a.starts_with('-')).collect();
     let threads: usize = pos.first().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
         std::thread::available_parallelism()
             .map(|n| n.get().saturating_sub(1))
@@ -338,12 +483,21 @@ fn main() {
     );
     std::thread::sleep(Duration::from_secs(30));
 
+    if mode == Mode::DatasetNt {
+        let ((a, b), (fa, fb)) = (mode.labels(), mode.arms());
+        eprintln!(
+            "arms: A = {a} (dataset_nt {}), B = {b} (dataset_nt {}); positive diff = B faster",
+            fa.dataset_nt, fb.dataset_nt
+        );
+    }
+
     // Phase 1: single thread. Most sensitive — no memory-bandwidth contention
     // between threads to swamp a per-iteration change.
     eprintln!("phase 1: 1 thread, {pairs} A-B-B-A pairs x {hashes} hashes/round");
-    let (b1, n1, c1) = ab_phase(&dataset, 0, pairs, hashes, None);
-    assert_arms_agree("1 thread", &c1);
-    report("1 thread", &b1, &n1);
+    let (b1, n1, c1, e1) = ab_phase(&dataset, 0, pairs, hashes, None, mode);
+    assert_arms_effective("1 thread", mode, e1);
+    assert_arms_agree("1 thread", mode, &c1);
+    report("1 thread", mode, &b1, &n1);
 
     if threads > 1 {
         eprintln!("cooling 30 s before phase 2");
@@ -360,7 +514,7 @@ fn main() {
                 .map(|tid| {
                     let ds = dataset.clone();
                     let bar = &barrier;
-                    s.spawn(move || ab_phase(&ds, tid, pairs, hashes, Some(bar)))
+                    s.spawn(move || ab_phase(&ds, tid, pairs, hashes, Some(bar), mode))
                 })
                 .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
@@ -368,11 +522,12 @@ fn main() {
 
         // Every thread has joined, so asserting here cannot strand a sibling
         // inside `Barrier::wait()`.
-        for (tid, (_, _, checks)) in joined.iter().enumerate() {
-            assert_arms_agree(&format!("thread {tid}"), checks);
+        for (tid, (_, _, checks, effective)) in joined.iter().enumerate() {
+            assert_arms_effective(&format!("thread {tid}"), mode, *effective);
+            assert_arms_agree(&format!("thread {tid}"), mode, checks);
         }
         let results: Vec<(Vec<f64>, Vec<f64>)> =
-            joined.into_iter().map(|(b, n, _)| (b, n)).collect();
+            joined.into_iter().map(|(b, n, _, _)| (b, n)).collect();
 
         // Sum per-round rates across threads. Round i *starts* at the same
         // moment on every thread — that much the barrier above does enforce,
@@ -401,8 +556,8 @@ fn main() {
                 nat_agg[i] += n[i];
             }
         }
-        spread_report(&results);
-        report(&format!("{threads} threads (aggregate)"), &base_agg, &nat_agg);
+        spread_report(&results, mode);
+        report(&format!("{threads} threads (aggregate)"), mode, &base_agg, &nat_agg);
 
         // Per-thread paired differences — **the authoritative number**. Each
         // thread's own A-B-B-A pairing is valid whatever the other threads are
@@ -427,6 +582,7 @@ fn main() {
             .collect();
         let (pt_mean, pt_ci) = mean_ci95(&per_thread);
         println!("\n=== {threads} threads (per-thread paired diffs — AUTHORITATIVE) ===");
+        mode.print_sign();
         println!(
             "  mean of per-thread means: {pt_mean:+.2}%  (95% CI {:+.2}% .. {:+.2}%, n={})",
             pt_mean - pt_ci,

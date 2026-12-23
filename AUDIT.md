@@ -9572,3 +9572,96 @@ builds if a worker's speed varies widely between runs; it fails loudly, and more
 reps or a larger `NEED["job2"]` is the remedy. False positives: none identified.
 Ledger: `git show d01c2a4:REVIEW_MEM-04.md` (branch-only; this repo squash-merges).
 CI had not run when this was written.
+
+### PERF-04 (2026-12-23): Make the LDNP dataset read the native loop's default (#70)
+
+**Request / Goal**
+
+GitHub #70. xmrig PR #3820 (shipped in v6.27.0) changed its ARM64 RandomX dataset read to LDNP with PLDL1STRM. MinerTim's native loop read the line with eight LDR and prefetched it with PLDL1KEEP. xmrig reports about +8% on M4 base and +22% on M1 Air against its own baseline; that PR also carried an early dataset prefetch, later dropped as neutral. MinerTim's baseline differs, and PERF-02 (#1) was measured null, so the gain was not assumed to transfer. Goal: measure the LDNP read on this host against the current native loop, and make it the default if it wins.
+
+**Behaviour changes**
+
+- The native loop's dataset read is now LDNP pairs with a PLDL1STRM prefetch. `emit_iteration_post` takes a flag `nt`. With `nt=true` it emits four LDNP into (x2,x3), (x4,x5), (x6,x7), (x0,x1) from `[x0,#0/16/32/48]`, then the eight eors, and PLDL1STRM for the dataset prefetch. The two scratchpad prefetches stay PLDL1KEEP.
+- The default is now `nt=true`: `JitCompiler::new()` sets `dataset_nt` true.
+- `nt=false` selects the pre-PERF-04 read (eight LDR, PLDL1KEEP). It is kept so the bench can compare the two. It is switchable per VM through `JitCompiler::set_dataset_nt` and `RandomXVm::set_dataset_nt`, and `RandomXVm::dataset_nt()` reads it back.
+- No change to `miner.rs`. Every VM builds its JIT through `new_jit()`, which calls `JitCompiler::new()` (`vm.rs` around L1742 and L1775). New VMs, including the seed-rotation rebuild, inherit the default. The share verifier's reference VM uses `set_native_loop(false)`, which is the body JIT. The body JIT never reads the flag, so the verifier stays an independent path.
+- Encoders: `ldnp` (64-bit pair, imm7 scaled by 8, `debug_assert` that rt1 != rt2) and `prfm_reg_strm` (PLDL1STRM, register offset). The expected words were taken from clang/objdump, not from our encoder. Examples: `ldnp x2, x3, [x0]` = A8400C02; `prfm pldl1strm, [x22, x0]` = F8A06AC1.
+- Implementer's counts, not re-run by the lead: with `nt=false` the native-loop words equal 352fa3a's for 64 programs (71,663 words). With `nt=true` there are 71,407 words, which is 64 x 4 fewer. The body JIT is byte-identical to 352fa3a across 128 programs, per the implementer's throwaway dump, which was removed and is not in the repo.
+
+**Files Changed**
+
+Commits, oldest first (post-rebase ids): `5e13d72`, `e100899`, `34757b1`, `c9c7952`, `12ae4f5`, `ccea52e`, `eeb1956`, `5f7a50e`, plus the record commits. Line counts below are from before the rebase.
+
+- `src/randomx/jit/aarch64.rs`: 61 lines changed (the `ldnp` and `prfm_reg_strm` encoders).
+- `src/randomx/jit/compiler.rs`: 184 lines changed (`emit_iteration_post` with `nt`, `dataset_nt`, `set_dataset_nt`, the default).
+- `src/randomx/vm.rs`: 37 lines changed (`RandomXVm::set_dataset_nt`, `RandomXVm::dataset_nt()`).
+- `src/randomx/tests.rs`: 111 lines changed (differential and default/switch tests).
+- `DESIGN_JIT_NATIVE_LOOP.md`: loop steps 4 and 6 updated (added after review round 1).
+- `benches/nativeloop_ab.rs`: 216 lines changed (`--arms nt`, the `dataset_nt()` readback, style labels).
+- `scripts/verify-jit.sh`: 8 lines changed (`EXPECTED_PASSES` 95 -> 101 and the count comments).
+- `.github/workflows/jit.yml`: 4 lines changed (the gate count in comments; `EXPECTED_PASSES` is read from the script).
+- `CLAUDE.md`: 2 lines changed (the gate count near L510).
+- `.claude/agents/_shared-context.md`, `.claude/agents/ci-reviewer.md`, `.claude/agents/jit-reviewer.md`: 2 lines each (the gate count).
+
+No `miner.rs` change. The four `src/` files above are the whole of the source change.
+
+**Verification Performed**
+
+Observed by the lead on HEAD `136bf19` (pre-rebase id; `5f7a50e` after). The scribe did not re-run any of these.
+
+- `make verify-jit` under caffeinate: GATE PASSED, 101 tests, debug and release (was 95; six tests added).
+- `rtk proxy cargo test --release`: lib 275 passed, 0 failed, 4 ignored; bin 30; tests/cli 2; doc 0. Run before the rebase, which brought in NET-18's `src/pool_connection.rs` change; re-run on the rebased head (see the review paragraph).
+- `cargo clippy --all-targets --release -- -D warnings`: clean.
+- Break-test (i): constructor default set back to false. `native_loop_default_reads_the_dataset_with_ldnp_and_pldl1strm` failed ("setter=None: native loop LDNP count, left 0 right 4"). `set_dataset_nt_switches_the_emitted_dataset_read` failed ("dataset_nt=true (step None): resident native loop has 0 LDNP / 0 PLDL1STRM").
+- Break-test (ii): LDNP destination order swapped in the emit loop. All four dataset-reading `native_loop_diff_tests` failed with "r-registers diverged", including with nt=None (the plain default) and nt=Some(true).
+- Both mutations were reverted. The file was identical to the backup afterwards.
+- The bench asserts each arm's style from the VM through `dataset_nt()`. The lead added the readback after seeing that swapping the two `configure()` calls would flip the sign while the checksum stayed equal, since both styles hash identically.
+
+Measurement, run by the lead with `benches/nativeloop_ab.rs --arms nt`, built from the commit before the default flip (`eeb1956` after rebase; the emitters are identical to the final ones). Arm A is the native loop with ldr and PLDL1KEEP. Arm B is ldnp and PLDL1STRM. Both run in full mode on the same dataset and blob sequence, with A-B-B-A pairing and hash checksum equality asserted. caffeinate, 11 threads, 12 pairs x 256 hashes per round, about 2.75 to 3.5 minutes per run. There was no A/A or swapped-arm control: arm A's VM is always allocated and warmed first, and the intervals cover run-to-run noise only.
+
+- First three runs, per-thread paired diff: +1.94% (CI +1.38..+2.50), +0.98% (+0.43..+1.54), +1.69% (+0.92..+2.46).
+- Then an 8-hour loop of back-to-back runs, stopped by the lead at 157 runs. Runs 1-127 (through 08:57 on 2026-12-23): per-thread mean **+0.90%, 95% CI +0.82..+0.98**. 124 of 127 runs were positive. Range -0.20..+2.07. Quarters of 31 runs each (the last three runs omitted) +0.98, +0.99, +0.80, +0.86, with no thermal decay visible. Run 1 was itself disturbed; runs 2-127 give the same +0.90%.
+- Runs 128-157 were disturbed. Per-run values reached +15.02% and fell to -2.30%. The machine appears to have been used for other work after about 09:00. These runs are **excluded from the headline**. The cutoff was chosen after seeing the variance jump. All 157 runs give +1.37% (CI +1.06..+1.68). The reviewer's outcome-blind filter (arm A at least 5100 H/s, spread at most 11%, thresholds also chosen after seeing the data) keeps 124 runs, all from the first 127, and gives +0.896% (CI +0.815..+0.977).
+- One thread: the first three runs were null (+0.66, +0.67, +1.03, CI including 0), but runs 1-127 give **+1.76% (CI +1.68..+1.84, 125 of 127 positive)**. Runs 128-157 give +0.18% (CI -0.10..+0.45). The one-thread gain appears to depend on machine state; it is not explained.
+- Hashes were bit-identical between the arms in every run.
+- Logs are in the lead's scratchpad at `/private/tmp/claude-501/s/430888687271/scratchpad/ab8h/`, not in the repo.
+
+Implementer's checks on earlier commits, reported and not re-run by the lead:
+
+- `scripts/mutants.sh 'ldnp|prfm_reg_strm' 'randomx::jit::'`: 17 of 23 caught. The implementer classed the 6 misses as equivalent (`|` changed to `^` between disjoint bit fields).
+- `scripts/mutants.sh 'emit_iteration_post' 'native_loop'`: 19 of 19 caught.
+- `scripts/mutants.sh 'set_dataset_nt|emit_iteration_post' 'randomx'`: 23 of 23 caught.
+
+The implementer read the emitter and reports the scratch registers dead at the dataset read: x0 is overwritten only by the last pair; x1 is consumed before that; x2 and x3 are written only later; x4 to x7 are referenced nowhere else except the loop prologue (L863), which runs once. This is an implementer's reading, not a separate check.
+
+**Decision**
+
+The user decided to make LDNP the default after seeing the +0.90% headline (user instruction, 2026-12-23). The honest framing is that the gain is small, measured on one machine (Apple Silicon, this host), with intervals that cover run-to-run noise only and no A/A control. Correctness rests on the differential tests, the JIT gate and the unchanged body-JIT verifier path.
+
+**Mutation (lead): `./scripts/mutants.sh 'JitCompiler::new|set_dataset_nt|emit_iteration_post' 'randomx'` — 23 mutants, 23 caught, 0 missed (about 2 h).** cargo-mutants generates no mutant for `JitCompiler::new`, so this run did not mutate the default; break-test (i) covers that. Run before the rebase, which changed nothing under `src/randomx`.
+
+**Review (Opus, round 1, jit-reviewer): code mergeable, no blocker or major; seven minor findings, all errors in this record, fixed above.** Expectation sealed before spawn: no blocker or major; likely minors: `rt1 != rt2` only a `debug_assert!`, no CLI switch, one chip, stale wording. Matched on severity and stale wording; the other predicted minors were not raised. Found: the one-thread claim contradicted by the logs; the mutation run never mutating the default; a false 'rebase added no Rust source'; stale counts, shas and status; run 1 disturbed; no A/A control; xmrig's figure covering an early prefetch too; stale `DESIGN_JIT_NATIVE_LOOP.md` and bench comment. Reviewer's break-tests: default reverted, either setter doing nothing, the flag ignored, mx update moved and STRM in the body JIT all fail tests; `RandomXVm::dataset_nt()` hard-wired to true survives (nit; the bench asserts both arms). Memory ordering: safe, because the dataset is published through the cache mutex, whose acquire orders later LDNPs. Missed (found in round 2): a false statement about commit `34757b1`'s gate count. False positives: 0. Ledger: `git show e4c459c:REVIEW_PR99.md`. After the fixes, on the rebased head, the lead re-ran the release suite (lib 276 passed, 4 ignored; bin 30; cli 2) and clippy (clean).
+
+**Review (Sonnet, round 2, pr-reviewer): no blocker or major; one minor false statement (about the gate count set by `34757b1`, `a514996` before the rebase), one omitted file and four nits, all fixed.** Checked the round-1 fixes and reproduced the figures from the run logs. Round 1 missed the false statement. False positives: 0. No ledger.
+
+**Review (Sonnet, round 3, pr-reviewer): no blocker or major; one minor (round 1's 'Missed' line contradicted round 2) and two nits, fixed.** Scope: the round-2 diff only. No expectation was sealed before rounds 2 or later, so they are not graded against one. No ledger.
+
+**Not Established**
+
+- Any measurement on a chip other than this host. The xmrig figures (+8% M4 base, +22% M1 Air) are not reproduced here.
+- A live pool run with the new default.
+- CI results are on PR #99, not recorded here.
+- The scratch-register reading and the body-JIT byte-identity across 128 programs were the implementer's; they were not re-checked by the lead or the scribe.
+- Memory ordering: LDNP carries no address-dependency ordering guarantee. Judged safe because the dataset is published through the cache mutex (see review). Not tested.
+- The headline excludes runs 128-157, chosen after seeing the variance jump.
+- Issues: #70 is addressed by this change. This entry does not claim it closed; the lead decides. #68 and #69 timing acceptance is still unmet and untouched.
+
+Added by this entry: `AUDIT.md` (this entry), `DESIGN_JIT_NATIVE_LOOP.md`, `tasks/PERF-04.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`. The gate-count edits listed under Files Changed were already on the branch.
+
+### NET-18 follow-up (2026-12-23): what primary sources say about the version-17 assumption
+
+Appended, not edited in place, because the NET-18 entry is already on `main`. Reported by an upstream-researcher agent; not re-verified by the lead.
+
+- xmrig `src/base/crypto/Coin.cpp` L83-91 returns RandomX v2 when the blob version is >= 17 ("after the FCMP++ hardfork (v17)"), and `Client.cpp` L386-397 reads the version from the blob's first byte when the pool sends no `algo`. This supports the guard's threshold of 16.
+- Not established: Monero's own source defines no HF17 (`MAX_HF_VERSION` 16, no table row), and whether nodejs-pool or monero-pool send `algo` for rx/2.
+- No activation height or date exists. The 2026-12-09 MRL discussion gave nonbinding estimates from late March to Q4 2027.

@@ -9474,7 +9474,7 @@ Observed by the lead, as reported in the brief. The scribe did not re-run these.
 
 **Review (Sonnet, round 1, pr-reviewer): mergeable, no blocker or major.** Expectation sealed before spawn: nothing major, possible minor on the refusal-log wording. Result: matched. The reviewer reproduced the 108 lib tests, the release suite and 11/11 mutants caught; traced every route into `current_job` (login result job, `job` method, `result.job`; reconnect re-runs login) and found none that skips the guard; found no other fixture with a first byte above 16. Findings, all low: `u8::from_str_radix` accepts a leading `+` (no impact, `parse_job` rejects signed hex); other rx/0 coins with a major version above 16 would be refused (Monero-only miner, explicit `algo` bypasses); the xmrig `Client.cpp` line citation was taken from #80 and not re-opened by the reviewer or by us. A post-fork algo-less pool now fails login through the NET-17 backoff and failover, which is the intended direction. Missed: nothing known. False positives: 0 (the log-wording minor was not raised). The reviewer wrote no `REVIEW_NET-18.md` ledger, so none is recorded and none needs deleting.
 
-## MEM-04 — A script to measure peak memory across a seed change (#69)
+### MEM-04 (2026-12-23): A script to measure peak memory across a seed change (#69); #69 stays open
 
 **Request:** start on #69. Its code fix landed in #91 (MEM-02); what is left is
 the acceptance item, a measured peak-RSS reduction. The user noted that MinerTim
@@ -9483,25 +9483,42 @@ is a Mac miner, so the figure has to come from a Mac.
 **Files:** `scripts/measure-seed-rss.py` (new), this entry.
 
 **Behaviour:** none in the miner. The script builds given commits, runs each
-against a fake pool on 127.0.0.1 that changes the seed, reports peak memory
-(macOS `peak memory footprint`, Linux `VmHWM`) and compares the hashes returned
-for the same job and nonce.
+against a fake pool on 127.0.0.1 that changes the seed, and reports peak memory
+(macOS `peak memory footprint`, Linux `VmHWM`). Its share target lets every hash
+through, so it compares each hash computed for the same job and nonce. It fails
+on a difference, on a gap in a worker's nonces, on a withheld share, or when an
+arm has no nonce in common with the others on either seed. It cannot detect arms
+that are wrong in the same way.
 
 **Verification:** a rehearsal on a Linux x86_64 cloud container (4 vCPU, 15 GiB,
-interpreter only), 4 threads, n=3 per arm, arms interleaved. Peak `VmHWM` in
+interpreter only), 4 threads, n=3 per arm, arms interleaved, with the script as first written (share target
+`ffffff0f`, so about one hash in 16 came back). Peak `VmHWM` in
 bytes, min / median / max:
 
 - before #91 (`5284014`): 4,643,438,592 / 4,643,471,360 / 4,643,475,456
 - after #91 (`9f88a81`): 2,462,269,440 / 2,462,343,168 / 2,462,359,552
 - `main` (`2c423c5`): 2,462,334,976 / 2,462,347,264 / 2,462,425,088
 
-128 comparisons of hashes returned for the same job and nonce, 0 mismatched.
-The first attempt failed because the fake pool ignored keepalives and the miner
-dropped it after 180 s of silence; the script now answers them.
+The run reported 128 comparisons of hashes returned for the same job and nonce,
+0 mismatched. Not all were across builds: the retained logs show 132 repeated
+shares, 100 against another build and 32 against the same build, none differing.
+The printed output was not saved. That check could not establish that hashes
+agree, because a build with every hash wrong could pass it (review F1), and it
+has been replaced.
+
+An earlier attempt did not complete. Its cause is not established: the one
+failed run whose log was kept ends in the second it started. The script was then
+changed to answer keepalives, since dataset builds in the later run took 171 to
+198 s and the miner drops a pool that is silent for 180 s.
 
 **Not established:** any figure on macOS, which is the platform MinerTim ships
 on. The script's macOS path (`/usr/bin/time -l`, `caffeinate`) has never run.
-**#69 stays open.**
+MEM-02 records one macOS pair (4,644,195,952 bytes before, 2,730,576,152
+after). It does not meet the acceptance: one run per arm, under heavy load with
+swapping, the "before" arm being a scratch revert, and not reproduced. The
+ignored test `peak_rss_across_a_real_seed_change` does not either: it measures
+only the tree it is built from, drives the rotation without the miner process or
+a pool, and has not been run as an acceptance measurement. **#69 stays open.**
 
 The release test suite also passed on the same Linux container (`cargo test
 --release` at `81c8b29`: 191 passed and 4 ignored in the library, 30 in the
@@ -9511,3 +9528,18 @@ A first attempt to measure on the Mac from a cloud session did not get as far as
 running the script: that Mac's Claude Code sandbox refused binding a localhost
 port and `/usr/bin/time -l` reading `kern.clockrate`. The script has to be run
 from an ordinary Terminal.
+
+**Review fixes, verification.** With a stub miner in place of the build (4
+threads): two correct arms exit 0 with 0 mismatched, and did so in 10 further
+runs; an arm with every hash wrong exits 1 (326 mismatched), and did so in 10
+further runs, while the first version of the script exits 0 on the same stub. A
+withheld share, a nonce gap, a crash before connecting, a hang past `--timeout`
+and a single arm each exit 1; duplicate arm names and a missing colon exit 2.
+SIGTERM and SIGHUP exit 143 and 129 with no surviving miner; the first version
+left one.
+
+Against the real miner on the same Linux container, `--threads 4 --reps 1`, arms
+`528401414ac8`, `9f88a81548ae` and `2c423c5f63d7`: peaks 4,643,512,320,
+2,462,392,320 and 2,462,478,336 bytes. Each arm shared 36 seed A and 128 seed B
+nonces with the others; 328 repeat hashes compared, 0 mismatched, exit 0. n=1.
+The macOS path is still untested.

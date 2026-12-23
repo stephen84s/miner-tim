@@ -9642,6 +9642,8 @@ The user decided to make LDNP the default after seeing the +0.90% headline (user
 
 **Review (Opus, round 1, jit-reviewer): code mergeable, no blocker or major; seven minor findings, all errors in this record, fixed above.** Expectation sealed before spawn: no blocker or major; likely minors: `rt1 != rt2` only a `debug_assert!`, no CLI switch, one chip, stale wording. Matched on severity and stale wording; the other predicted minors were not raised. Found: the one-thread claim contradicted by the logs; the mutation run never mutating the default; a false 'rebase added no Rust source'; stale counts, shas and status; run 1 disturbed; no A/A control; xmrig's figure covering an early prefetch too; stale `DESIGN_JIT_NATIVE_LOOP.md` and bench comment. Reviewer's break-tests: default reverted, either setter doing nothing, the flag ignored, mx update moved and STRM in the body JIT all fail tests; `RandomXVm::dataset_nt()` hard-wired to true survives (nit; the bench asserts both arms). Memory ordering: safe, because the dataset is published through the cache mutex, whose acquire orders later LDNPs. Missed: nothing known. False positives: 0. Ledger: `git show e4c459c:REVIEW_PR99.md`. After the fixes, on the rebased head, the lead re-ran the release suite (lib 276 passed, 4 ignored; bin 30; cli 2) and clippy (clean).
 
+**Review (Sonnet, round 2, pr-reviewer): no blocker or major; one minor false statement (about `a514996`'s gate count), one omitted file and four nits, all fixed.** Checked the round-1 fixes and reproduced the figures from the run logs. Round 1 missed the false statement. False positives: 0. No ledger.
+
 **Not Established**
 
 - Any measurement on a chip other than this host. The xmrig figures (+8% M4 base, +22% M1 Air) are not reproduced here.
@@ -9652,7 +9654,7 @@ The user decided to make LDNP the default after seeing the +0.90% headline (user
 - The headline excludes runs 128-157, chosen after seeing the variance jump.
 - Issues: #70 is addressed by this change. This entry does not claim it closed; the lead decides. #68 and #69 timing acceptance is still unmet and untouched.
 
-Added by this entry: `AUDIT.md` (this entry), `tasks/PERF-04.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`. The gate-count edits listed under Files Changed were already on the branch.
+Added by this entry: `AUDIT.md` (this entry), `DESIGN_JIT_NATIVE_LOOP.md`, `tasks/PERF-04.md` (new), one line in `tasks/README.md`, and the Current task section of `CLAUDE.md`. The gate-count edits listed under Files Changed were already on the branch.
 
 ### NET-18 follow-up (2026-12-23): what primary sources say about the version-17 assumption
 

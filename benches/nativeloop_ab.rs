@@ -176,7 +176,7 @@ impl Mode {
     }
 
     /// The sign-convention line. Printed only for `--arms nt`, so the default
-    /// mode differs from before PERF-04 only in arm B's label.
+    /// mode's output differs from before PERF-04 only in arm B's label.
     fn print_sign(self) {
         if self == Mode::DatasetNt {
             let (a, b) = self.labels();

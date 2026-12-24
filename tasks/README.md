@@ -76,5 +76,5 @@ Newest last.
 - **[NET-17](NET-17.md)** — Fail over to backup pools after three failed reconnects (#72). *(Completed)*
 - **[CI-05](CI-05.md)** — Make-run keys inherited from the shell are ignored, and their values quoted (#93). *(Completed)*
 - **[NET-18](NET-18.md)** — Refuse an algo-less job whose blob major version is above 16 (#80; #80 stays open). *(Completed)*
-- **[MEM-04](MEM-04.md)** — A script to measure peak memory across a seed change (#69; #69 stays open). *(Blocked on a macOS measurement)*
+- **[MEM-04](MEM-04.md)** — A script to measure peak memory across a seed change (#69). *(Completed)*
 - **[PERF-04](PERF-04.md)** — The native loop reads the dataset with LDNP and PLDL1STRM, now the default (#70). *(Completed)*

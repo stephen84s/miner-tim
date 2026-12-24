@@ -9665,3 +9665,51 @@ Appended, not edited in place, because the NET-18 entry is already on `main`. Re
 - xmrig `src/base/crypto/Coin.cpp` L83-91 returns RandomX v2 when the blob version is >= 17 ("after the FCMP++ hardfork (v17)"), and `Client.cpp` L386-397 reads the version from the blob's first byte when the pool sends no `algo`. This supports the guard's threshold of 16.
 - Not established: Monero's own source defines no HF17 (`MAX_HF_VERSION` 16, no table row), and whether nodejs-pool or monero-pool send `algo` for rx/2.
 - No activation height or date exists. The 2026-12-09 MRL discussion gave nonbinding estimates from late March to Q4 2027.
+
+### MEM-04 follow-up (2026-12-25): The macOS peak-memory measurement for #69
+
+**Request:** resume with the next issue. #69's remaining item was a measured
+peak-memory reduction across a seed change on macOS.
+
+**Files:** `AUDIT.md`, `tasks/MEM-04.md`, `tasks/README.md`, `CLAUDE.md`
+(Current task). No code or script change.
+
+**Run:** `python3 scripts/measure-seed-rss.py --reps 3`, script as on `52a071d`,
+outside the Claude Code sandbox. Apple M2 Max, 32 GiB, macOS 26.7.3, 12 miner
+threads, arms interleaved. macOS `peak memory footprint` from `/usr/bin/time -l`,
+standing in for the peak RSS the issue asks for; it is not maximum resident set size.
+Exit 0.
+
+| Arm | Commit | Min bytes | Median bytes | Max bytes |
+|---|---|---|---|---|
+| before #91 | `5284014` | 4,692,004,560 | 4,698,427,064 | 4,698,607,312 |
+| after #91 | `9f88a81` | 2,775,746,960 | 2,775,812,496 | 2,786,625,912 |
+| `main` | `52a071d` | 2,775,779,728 | 2,775,861,624 | 2,790,902,136 |
+
+Median reduction on `main`: 1,922,565,440 bytes (40.9%). The smallest "before"
+run is 1,901,102,424 bytes above the largest `main` run. The script compared
+4,449 repeat hashes for the same job and nonce, 0 mismatched; every worker of
+every arm shared at least 9 seed A and 34 seed B nonces with another arm.
+
+**Load:** the host was not idle. A Swift build of another project was running;
+1-minute load was 232 at the start and 494 at the end, and swap used rose from
+5.3 GB to 7.3 GB. Footprint counts compressed and swapped pages, and the three
+runs of each arm agree within 16 MB, so the reduction is not attributed to load.
+No timing was measured. A one-rep smoke run of `before-91` and `main` just
+before gave 4,696,067,768 and 2,775,714,168.
+
+**Tests, macOS, `main` at `52a071d`:** `cargo test --release`: library 276
+passed and 4 ignored, binary 30, CLI 2. Filtered re-runs: `rotation_tests` 10
+passed and 1 ignored (`peak_rss_across_a_real_seed_change`); `full_hash` 19
+passed and 1 ignored (`test_full_mode_matches_light_mode`).
+
+**Acceptance (#69):** the three items (measured reduction, unchanged hashes with
+full-mode vectors passing, worker and seed-change tests passing) are met on this
+evidence. Closing the issue is the user's decision.
+
+**Not established:** an idle-host figure; other machines or thread counts; why
+macOS reads about 0.31 GB above the Linux container's `main` figure; arms that
+are wrong in the same way would still agree. The raw output and logs were left
+in temporary directories and are not retained in the repository.
+
+**Review:** recorded in the pull request.

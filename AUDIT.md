@@ -9738,17 +9738,23 @@ Expectation stated before spawning: mergeable, at most a few wording points.
 Found: the unaddressed idle-host bar (F1), maximum resident set size left out
 (F2), this paragraph missing (F3), stale "not met" lines for MEM-02 (F4), and two
 nits, all addressed. F2 was more than a wording point. Missed: the swap
-figures were labelled GB, not MiB (found in round 2).
+figures labelled GB, not MiB (found in round 2), and the missing `VmHWM` caveat
+(found in round 3).
 False positives: none. Ledger: `git show 394437f:REVIEW_MEM-04b.md`.
 
 **Review (Sonnet, pr-reviewer, round 2): no blocker or major.** Found: a file
 missing from the list above (G1, introduced by the round 1 fixes) and three
 nits (G2 wording of the idle-host disagreement, G3 the pull request text, G4
 swap units), all addressed. No expectation was stated beforehand. Missed: the
-stale "no misses" line above (found in round 3). False positives: none. Ledger:
+missing `VmHWM` caveat (found in round 3). False positives: none. Ledger:
 `git show c697231:REVIEW_MEM-04c.md`.
 
 **Review (Sonnet, pr-reviewer, round 3): no blocker or major.** Found: the stale
 miss line (H1) and two nits (H2 the missing expectation above, H3 footprint
 compared with `VmHWM`), all addressed. No expectation was stated beforehand.
 False positives: none. Ledger: `git show 0c1d84f:REVIEW_MEM-04d.md`.
+
+**Review (Sonnet, pr-reviewer, round 4): no blocker or major.** Expectation
+stated beforehand: no findings. Found: the "Missed" records for rounds 1 and 2
+were wrong (J1), now corrected. False positives: none. Ledger:
+`git show bed3bc0:REVIEW_MEM-04e.md`.

@@ -430,8 +430,8 @@
 
 ## Current task
 
-**PERF-04 — The native loop reads the dataset with LDNP and PLDL1STRM, now the default (#70).**
-Completed. The native loop's dataset read is LDNP pairs with a PLDL1STRM prefetch, the default since `JitCompiler::new()`; `nt=false` keeps the old LDR read for the bench. Measured +0.90% on this host (127 runs, CI +0.82..+0.98); not established: other chips, a live pool run, an A/A control. See [`tasks/PERF-04.md`](tasks/PERF-04.md).
+**MEM-04 — Peak memory across a seed change measured on macOS (#69).**
+Completed. Median peak footprint fell from 4.70 GB before #91 to 2.78 GB on `main` (M2 Max, 12 threads, n=3, host under load, not the idle host MEM-02 asked for), with no hash mismatches; #69 is left open for the user to close. See [`tasks/MEM-04.md`](tasks/MEM-04.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

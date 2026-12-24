@@ -70,11 +70,11 @@ Newest last.
 - **[PERF-03](PERF-03.md)** — Precompute the IMUL_RCP reciprocal and prefetch the mix block for dataset builds (#68; #68 stays open). *(Completed)*
 - **[TEST-03](TEST-03.md)** — The native loop is compared against the interpreter for ISUB_R imm32 = 0x80000000 (#78). *(Completed)*
 - **[NET-15](NET-15.md)** — The #44 fairness test waits for a parked submitter instead of a 100 ms sleep (#84). *(Completed)*
-- **[MEM-02](MEM-02.md)** — Free the previous seed's dataset before building the next (#69; #69 stays open, acceptance not met). *(Completed)*
+- **[MEM-02](MEM-02.md)** — Free the previous seed's dataset before building the next (#69; measured later, see MEM-04). *(Completed)*
 - **[NET-16](NET-16.md)** — Configurable login pass and rig id; `-` in the pool/wallet position refused (#73). *(Completed)*
 - **[MEM-03](MEM-03.md)** — A stale job no longer evicts the current dataset (#90). *(Completed)*
 - **[NET-17](NET-17.md)** — Fail over to backup pools after three failed reconnects (#72). *(Completed)*
 - **[CI-05](CI-05.md)** — Make-run keys inherited from the shell are ignored, and their values quoted (#93). *(Completed)*
 - **[NET-18](NET-18.md)** — Refuse an algo-less job whose blob major version is above 16 (#80; #80 stays open). *(Completed)*
-- **[MEM-04](MEM-04.md)** — A script to measure peak memory across a seed change (#69; #69 stays open). *(Blocked on a macOS measurement)*
+- **[MEM-04](MEM-04.md)** — A script to measure peak memory across a seed change (#69). *(Completed)*
 - **[PERF-04](PERF-04.md)** — The native loop reads the dataset with LDNP and PLDL1STRM, now the default (#70). *(Completed)*

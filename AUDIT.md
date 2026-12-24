@@ -9671,8 +9671,8 @@ Appended, not edited in place, because the NET-18 entry is already on `main`. Re
 **Request:** resume with the next issue. #69's remaining item was a measured
 peak-memory reduction across a seed change on macOS.
 
-**Files:** `AUDIT.md`, `tasks/MEM-04.md`, `tasks/README.md`, `CLAUDE.md`
-(Current task). No code or script change.
+**Files:** `AUDIT.md`, `tasks/MEM-04.md`, `tasks/MEM-02.md`,
+`tasks/README.md`, `CLAUDE.md` (Current task). No code or script change.
 
 **Run:** `python3 scripts/measure-seed-rss.py --reps 3`, script as on `52a071d`,
 outside the Claude Code sandbox. Apple M2 Max, 32 GiB, macOS 26.7.3, 12 miner
@@ -9708,7 +9708,7 @@ footprint counts those, so it is the headline figure.
 
 **Load:** the host was not idle. A Swift build of another project was running;
 1-minute load was 232 at the start and 494 at the end, and swap used rose from
-5.3 GB to 7.3 GB. Footprint counts compressed and swapped pages, and the three
+5,325 MiB to 7,311 MiB. Footprint counts compressed and swapped pages, and the three
 runs of each arm agree within 16 MB, so the reduction is not attributed to load.
 No timing was measured. A one-rep smoke run of `before-91` and `main` just
 before gave 4,696,067,768 and 2,775,714,168.
@@ -9720,10 +9720,10 @@ passed and 1 ignored (`test_full_mode_matches_light_mode`).
 
 **Acceptance (#69):** the three items (measured reduction, unchanged hashes with
 full-mode vectors passing, worker and seed-change tests passing) are met as the
-issue words them. MEM-02 set a stricter bar, a reduction measured on an idle
-host, and the script says to run it on an idle machine; **that bar is not met**.
-The argument for accepting this run anyway is that the issue does not ask for an
-idle host and the footprint figures are stable under load. That is a judgement,
+issue words them. MEM-02 read the criterion as needing an idle host, and the
+script says to run it on an idle machine; **this run does not satisfy that**.
+The argument for disagreeing with that reading is that the issue does not ask
+for an idle host and the footprint figures are stable under load. That is a judgement,
 and closing the issue is the user's decision.
 
 **Not established:** an idle-host figure; other machines or thread counts; why
@@ -9738,3 +9738,9 @@ Found: the unaddressed idle-host bar (F1), maximum resident set size left out
 (F2), this paragraph missing (F3), stale "not met" lines for MEM-02 (F4), and two
 nits, all addressed. F2 was more than a wording point. Misses known so far: none.
 False positives: none. Ledger: `git show 394437f:REVIEW_MEM-04b.md`.
+
+**Review (Sonnet, pr-reviewer, round 2): no blocker or major.** Found: a file
+missing from the list above (G1, introduced by the round 1 fixes) and three
+nits (G2 wording of the idle-host disagreement, G3 the pull request text, G4
+swap units), all addressed. False positives: none. Ledger:
+`git show c697231:REVIEW_MEM-04c.md`.

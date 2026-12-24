@@ -9688,8 +9688,23 @@ Exit 0.
 
 Median reduction on `main`: 1,922,565,440 bytes (40.9%). The smallest "before"
 run is 1,901,102,424 bytes above the largest `main` run. The script compared
-4,449 repeat hashes for the same job and nonce, 0 mismatched; every worker of
+4,449 repeat hashes for the same job and nonce (some across builds, some between
+runs of one build), 0 mismatched; every worker of
 every arm shared at least 9 seed A and 34 seed B nonces with another arm.
+
+**Maximum resident set size**, from the same `/usr/bin/time -l` logs (the
+script does not report it). This is the literal peak RSS:
+
+| Arm | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| before #91 | 3,152,707,584 | 4,219,240,448 | 3,869,343,744 |
+| after #91 | 2,779,398,144 | 2,779,267,072 | 2,779,463,680 |
+| `main` | 2,779,512,832 | 2,794,536,960 | 2,779,414,528 |
+
+The median reduction on `main` is 1,089,830,912 bytes (28.2%), and the smallest
+gap is 358,170,624 bytes. The "before" runs vary by about 1 GB and sit below
+their footprint, which is consistent with pages being compressed or swapped out;
+footprint counts those, so it is the headline figure.
 
 **Load:** the host was not idle. A Swift build of another project was running;
 1-minute load was 232 at the start and 494 at the end, and swap used rose from
@@ -9704,12 +9719,22 @@ passed and 1 ignored (`peak_rss_across_a_real_seed_change`); `full_hash` 19
 passed and 1 ignored (`test_full_mode_matches_light_mode`).
 
 **Acceptance (#69):** the three items (measured reduction, unchanged hashes with
-full-mode vectors passing, worker and seed-change tests passing) are met on this
-evidence. Closing the issue is the user's decision.
+full-mode vectors passing, worker and seed-change tests passing) are met as the
+issue words them. MEM-02 set a stricter bar, a reduction measured on an idle
+host, and the script says to run it on an idle machine; **that bar is not met**.
+The argument for accepting this run anyway is that the issue does not ask for an
+idle host and the footprint figures are stable under load. That is a judgement,
+and closing the issue is the user's decision.
 
 **Not established:** an idle-host figure; other machines or thread counts; why
-macOS reads about 0.31 GB above the Linux container's `main` figure; arms that
+macOS reads about 0.31 GB above the Linux container's `main` figure (that run
+used 4 threads at `2c423c5`, not 12 at `52a071d`); arms that
 are wrong in the same way would still agree. The raw output and logs were left
 in temporary directories and are not retained in the repository.
 
-**Review:** recorded in the pull request.
+**Review (Sonnet, pr-reviewer, round 1): no blocker or major; minors to fix.**
+Expectation stated before spawning: mergeable, at most a few wording points.
+Found: the unaddressed idle-host bar (F1), maximum resident set size left out
+(F2), this paragraph missing (F3), stale "not met" lines for MEM-02 (F4), and two
+nits, all addressed. F2 was more than a wording point. Misses known so far: none.
+False positives: none. Ledger: `git show 394437f:REVIEW_MEM-04b.md`.

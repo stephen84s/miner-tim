@@ -431,7 +431,7 @@
 ## Current task
 
 **MEM-04 — Peak memory across a seed change measured on macOS (#69).**
-Completed. Median peak footprint fell from 4.70 GB before #91 to 2.78 GB on `main` (M2 Max, 12 threads, n=3, host under load), with no hash mismatches; #69 is left open for the user to close. See [`tasks/MEM-04.md`](tasks/MEM-04.md).
+Completed. Median peak footprint fell from 4.70 GB before #91 to 2.78 GB on `main` (M2 Max, 12 threads, n=3, host under load, not the idle host MEM-02 asked for), with no hash mismatches; #69 is left open for the user to close. See [`tasks/MEM-04.md`](tasks/MEM-04.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

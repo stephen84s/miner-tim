@@ -9728,7 +9728,8 @@ and closing the issue is the user's decision.
 
 **Not established:** an idle-host figure; other machines or thread counts; why
 macOS reads about 0.31 GB above the Linux container's `main` figure (that run
-used 4 threads at `2c423c5`, not 12 at `52a071d`); arms that
+used 4 threads at `2c423c5`, not 12 at `52a071d`, and reports
+`VmHWM`, a different measure from footprint); arms that
 are wrong in the same way would still agree. The raw output and logs were left
 in temporary directories and are not retained in the repository.
 
@@ -9736,11 +9737,18 @@ in temporary directories and are not retained in the repository.
 Expectation stated before spawning: mergeable, at most a few wording points.
 Found: the unaddressed idle-host bar (F1), maximum resident set size left out
 (F2), this paragraph missing (F3), stale "not met" lines for MEM-02 (F4), and two
-nits, all addressed. F2 was more than a wording point. Misses known so far: none.
+nits, all addressed. F2 was more than a wording point. Missed: the swap
+figures were labelled GB, not MiB (found in round 2).
 False positives: none. Ledger: `git show 394437f:REVIEW_MEM-04b.md`.
 
 **Review (Sonnet, pr-reviewer, round 2): no blocker or major.** Found: a file
 missing from the list above (G1, introduced by the round 1 fixes) and three
 nits (G2 wording of the idle-host disagreement, G3 the pull request text, G4
-swap units), all addressed. False positives: none. Ledger:
+swap units), all addressed. No expectation was stated beforehand. Missed: the
+stale "no misses" line above (found in round 3). False positives: none. Ledger:
 `git show c697231:REVIEW_MEM-04c.md`.
+
+**Review (Sonnet, pr-reviewer, round 3): no blocker or major.** Found: the stale
+miss line (H1) and two nits (H2 the missing expectation above, H3 footprint
+compared with `VmHWM`), all addressed. No expectation was stated beforehand.
+False positives: none. Ledger: `git show 0c1d84f:REVIEW_MEM-04d.md`.

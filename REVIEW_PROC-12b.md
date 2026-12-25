@@ -25,8 +25,15 @@ Hand-offs: none. No JIT, benchmark, CI or build files are in the diff.
   below then records N3 as addressed. Fix: "so all three limits are
   instructions". The entry is not on `main`; edit in place.
 - **R2 (nit)** The round 1 review paragraph does not say what the review
-  missed, which `CLAUDE.md` asks each one to name. "Missed: R1 is in the fix,
-  not in round 1; nothing else known" or similar would do.
+  missed, which `CLAUDE.md` asks each one to name. "Missed: nothing known so far"
+  would do.
+
+- **R3 (nit)** Same paragraph: "required stories to be testable in macOS CI,
+  which cannot run the full suite". The old text said "on macOS aarch64 and in
+  its CI", not "macOS CI", and the macOS job does not run the full suite rather
+  than cannot. Fix: "required stories to be testable in CI as well as on
+  macOS, but the full suite runs only on x86_64 Linux and the macOS job runs
+  only the JIT gate".
 
 ## Checked and correct
 
@@ -34,8 +41,10 @@ Hand-offs: none. No JIT, benchmark, CI or build files are in the diff.
   runs only `make verify-jit`. The new step 4 is accurate.
 - N1: fixed. N2: `--limit 500`; 37 issues.
 - `tasks/PROC-12.md` "both by instruction" is accurate.
-- `git show 9dae571:REVIEW_PROC-12.md` resolves; the paragraph's summary of it
-  matches. `AUDIT.md` "Files" matches the six files in the diff.
+- `git show 9dae571:REVIEW_PROC-12.md` resolves; R3 aside, the paragraph's account of
+  round 1 matches it. `AUDIT.md` "Files" matches the six files in the diff.
+- The donation behaviour the agent may not change exists (`src/donate.rs`).
+  `CLAUDE.md:231` says to write an agent when none fits.
 - PR body matches the diff. Ledger `REVIEW_PROC-12.md` is gone from the tree.
 
 ## Not verified
@@ -45,5 +54,5 @@ The quoted user request. The agent was not run.
 
 ## Verdict
 
-No blocker or major. Mergeable after R1 (one phrase), once CI is green, this
+No blocker or major. Mergeable after R1 (one phrase; R2 and R3 optional), once CI is green, this
 round is recorded in `AUDIT.md` and this ledger is removed.

@@ -2,7 +2,7 @@
 
 **Status:** Completed
 
-Mistyped options and values now stop the miner with exit 2; `--version` added. Two older messages can still echo an unrecognised value.
+Unknown options, extra positionals and unparseable thread counts or donate levels now stop the miner with exit 2; `--version` added. An unparseable switch value still only warns, and two older messages can echo it.
 
 ---
 

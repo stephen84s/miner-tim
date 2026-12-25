@@ -9805,8 +9805,9 @@ an option was not read.
 **Behaviour:** once pool and wallet are given (with fewer arguments the usage
 text is printed, as before), these exit 2 with a one-line message: an unknown
 option, named by position only, a fourth positional, a non-empty thread count or `--donate-level` value that does
-not parse, and a value option followed by anything starting `--` (so a `RIG_ID`
-beginning `--` in `mining.conf` now needs `--rig-id=`). The third
+not parse, and a value option followed by a known option (for `--pass` and
+`--rig-id`) or by anything starting `--` (for the others). An exact `-h` or
+`--help` anywhere still prints the usage instead. The third
 positional is the thread count wherever it appears. `--version` prints the
 version and exits 0, and the startup log shows it. The new messages do not echo
 values. **A malformed `THREADS` or `DONATE_LEVEL` in `mining.conf`, previously
@@ -9820,15 +9821,24 @@ was broken by hand and a test failed. One break, `main` going back to
 that test returns early on a single-core machine. `mutants.sh` cannot reach
 `src/bin/`.
 
-**Not established:** the older switch warning and `--tls-fingerprint` error can
-still print a value given in `=` form or starting with a single dash (for
-example `--native-loop=--pass=x`); read in code, not run.
+**Not established:** the older switch warning and `--tls-fingerprint` error
+still print whatever unrecognised value they are given (for example
+`--native-loop s3cret`), as before this change. A mistyped option after
+`--pass` or `--rig-id` is taken as the value.
 
 **Review (Sonnet, pr-reviewer, round 1): no blocker or major; fix minors.**
 Expectation stated beforehand: mergeable after minors, echo or parser
 disagreement the likeliest finds. Found: a secret fused to a mistyped option was
 echoed, a mistyped option after a value option was swallowed, whitespace-only
-values were treated differently by the checker and the parsers, stale comments.
-All addressed in `4b05f73` (release tests after it: lib 276, binary 40, CLI 7;
+values were treated differently by the checker and the parsers, stale comments,
+and two nits (a bare unknown option prints usage without naming it;
+`--version=1` was reported by name). The nits were addressed by wording and by
+naming arguments by position; the rest in `4b05f73` (release tests after it: lib 276, binary 40, CLI 7;
 clippy clean). False positives: none. Ledger:
 `git show a16860c:REVIEW_CLI-01.md`.
+
+**Review (Sonnet, pr-reviewer, round 2): no blocker or major.** No expectation
+was stated beforehand. Found: the round 1 fix broke `make run` for a `RIG_ID`
+beginning `--` (fixed in code), the task file and "Not established" paragraph
+misstated what is refused and echoed, and two nits. False positives: none.
+Ledger: `git show b33b655:REVIEW_CLI-01b.md`.

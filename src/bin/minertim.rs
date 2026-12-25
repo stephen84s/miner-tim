@@ -380,8 +380,9 @@ fn version_requested(args: &[String]) -> bool {
 /// level that does not parse. Returns the thread count, if one was given.
 ///
 /// A value option consumes the next argument, as each of the option parsers
-/// does. An argument starting `--`, or `-h`, is refused there: the parser would
-/// swallow it, and might print it. No message here repeats an argument, known
+/// does. Where the next argument is a known option it is refused, and so is any
+/// `--` argument after an option whose parser might print it (all but `--pass`
+/// and `--rig-id`). No message here repeats an argument, known
 /// or not: it may be a password, or have one attached.
 fn check_args(args: &[String]) -> Result<Option<u32>, String> {
     let check_donate_level = |value: &str| {
@@ -401,7 +402,17 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
     while let Some((i, arg)) = rest.next() {
         if VALUE_OPTIONS.contains(&arg.as_str()) {
             let value = rest.next().map_or("", |(_, v)| v.as_str());
-            if value.starts_with("--") || value.split('=').next() == Some("-h") {
+            let name = value.split('=').next().unwrap_or("");
+            // The `--pass` and `--rig-id` parsers never print their value, and
+            // `make run` passes `--rig-id <value>` whatever it starts with, so
+            // those two refuse only an option the miner knows.
+            let missing = if arg == "--pass" || arg == "--rig-id" {
+                VALUE_OPTIONS.contains(&name)
+                    || matches!(name, "--help" | "-h" | "--version")
+            } else {
+                value.starts_with("--") || name == "-h"
+            };
+            if missing {
                 return Err(format!("Usage error: {arg} is missing its value. See --help."));
             }
             if arg == "--donate-level" {
@@ -939,8 +950,8 @@ mod tests {
         let known = VALUE_OPTIONS.into_iter().chain(["--help", "-h", "--version"]);
         let next: Vec<String> = known
             .flat_map(|o| [o.to_string(), format!("{o}=s3cret")])
-            .chain(["--paswd=s3cret", "--passs3cret", "--pass:s3cret", "--"].map(String::from))
             .collect();
+        let unknown = ["--paswd=s3cret", "--passs3cret", "--pass:s3cret", "--"];
         for flag in VALUE_OPTIONS {
             for next in &next {
                 assert_eq!(
@@ -948,6 +959,11 @@ mod tests {
                     Err(format!("Usage error: {flag} is missing its value. See --help.")),
                     "{flag} {next}"
                 );
+            }
+            for next in unknown {
+                let free_text = flag == "--pass" || flag == "--rig-id";
+                let refused = checked(&[flag, next]).is_err();
+                assert_eq!(refused, !free_text, "{flag} {next}");
             }
         }
     }

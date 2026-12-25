@@ -10,10 +10,34 @@ A CPU miner for Monero (XMR), written entirely in Rust, tuned for M-series Macs.
 ## What you need
 
 - A Mac with Apple Silicon (M1/M2/M3)
-- [Rust](https://rustup.rs) 1.97 or newer
+- [Rust](https://rustup.rs) 1.97 or newer, only if you build it yourself
 - About 3 GB of free memory while mining
 
-## Getting started
+## Running a downloaded release
+
+Releases are on the [releases page](https://github.com/stephen84s/miner-tim/releases).
+Download the `.tar.gz` and `SHA256SUMS` into one folder, then:
+
+```bash
+shasum -a 256 -c SHA256SUMS
+tar -xzf minertim-*.tar.gz
+cd minertim-*/
+./minertim <pool:port> <your_wallet_address>
+```
+
+Replace both placeholders. `mining.conf` and `make` are for building from source;
+the downloaded program takes its settings on the command line, and
+`./minertim --help` lists them. A pool with a self-signed certificate, which
+includes `pool.supportxmr.com`, also needs `--tls-fingerprint` (see below).
+
+The program is not notarised by Apple. If macOS refuses to run it, and the
+checksum above matched, remove the download mark with
+`xattr -d com.apple.quarantine minertim`.
+
+A release can be older than this page; check `./minertim --help` for what yours
+accepts.
+
+## Getting started from source
 
 ```bash
 cp mining.conf.example mining.conf   # then put your wallet address in it
@@ -209,7 +233,7 @@ startup and picks the safe option rather than guessing.
 
 A Mac that sleeps stops mining. Start with `--keep-awake`, or set
 `MINERTIM_KEEP_AWAKE=on`, to stop it from sleeping on idle while the miner runs.
-It is off by default:
+It is off by default.
 
 `mining.conf` has no key for this. With `make run`, export the variable instead:
 

@@ -22,7 +22,7 @@ WALLET=YOUR_WALLET_ADDRESS_HERE
 # Example: BACKUP_POOLS=stratum+ssl://pool.hashvault.pro:443,stratum+tcp://127.0.0.1:3333
 # Equivalent to `--backup-pool` (repeated), or MINERTIM_BACKUP_POOLS.
 BACKUP_POOLS=
-# THREADS: leave unset to auto-detect performance cores.
+# THREADS: leave unset to use one fewer than your core count.
 THREADS=
 # DONATE_LEVEL: percent of mining time donated (default 5, minimum 1), split
 # 50/50 between the MinerTim author and XMRig. See README.

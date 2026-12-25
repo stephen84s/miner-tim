@@ -4,7 +4,7 @@
 
 POOL    ?= pool.supportxmr.com:443
 WALLET  ?=
-# THREADS unset by default: the binary auto-detects the performance-core count.
+# THREADS unset by default: the binary uses one fewer than the core count.
 THREADS ?=
 # DONATE_LEVEL unset by default: the binary uses its built-in default (5%).
 DONATE_LEVEL ?=

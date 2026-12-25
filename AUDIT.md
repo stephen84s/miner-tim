@@ -9955,3 +9955,25 @@ thread (neither predicted), and nits. Both minors are fixed in `e97c170`
 `make run` with the variable exported was run). The stats-loop call has no
 automated test; it was checked by hand by killing the child. False positives:
 none. Ledger: `git show d17a433:REVIEW_CLI-03.md`.
+
+### DOCS-01 (2026-12-25): Instructions for the downloaded release (#108)
+
+**Request:** story #108, documentation-only option: the tarball ships no
+Makefile, and only the Makefile reads `mining.conf`.
+
+**Files:** `README.md`, `mining.conf.example` and `Makefile` (comments),
+`AUDIT.md`, `tasks/DOCS-01.md`, `tasks/README.md`, `CLAUDE.md` (Current task).
+
+**Behaviour:** none. The README gains "Running a downloaded release" (checksum,
+unpack, run with pool and wallet as arguments, `--tls-fingerprint` for
+self-signed pools, the quarantine attribute). The THREADS comments now say one
+fewer than the core count, as `recommended_thread_count` does. A punctuation nit
+from the CLI-03 review is fixed.
+
+**Verification** (lead, macOS): `make dist`, then the README steps in a fresh
+directory: `shasum -c` passed, the archive unpacked to one folder and
+`./minertim 127.0.0.1:1 wallet` ran and reported connection refused.
+
+**Not established:** the steps against the published v0.1.3 release, which is
+older than this text; the Gatekeeper advice (no browser download was made); any
+real pool. The quick start's default-pool problem (#102) is unchanged.

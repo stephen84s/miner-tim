@@ -6,9 +6,15 @@ use std::time::{Duration, Instant};
 
 /// Run the binary and return its exit code and everything it printed.
 fn run(args: &[&str]) -> (Option<i32>, String) {
+    run_with_env(args, &[])
+}
+
+fn run_with_env(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_minertim"))
         .args(args)
         .env("RUST_LOG", "trace")
+        .env_remove("MINERTIM_KEEP_AWAKE")
+        .envs(env.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -77,6 +83,8 @@ fn a_bad_argument_exits_2_with_one_line_that_echoes_no_value() {
         (&["--tls-fingerprint", "--pass=s3cret"], "--tls-fingerprint is missing"),
         (&["--pass", "--version"], "--pass is missing"),
         (&["--rig-id", "--native-loop", "off"], "--rig-id is missing"),
+        (&["--keep-awake", "1"], "--keep-awake takes no value"),
+        (&["--keep-awake", "0"], "--keep-awake takes no value"),
     ] {
         let mut args = vec![POOL, "wallet"];
         args.extend_from_slice(extra);
@@ -202,4 +210,111 @@ fn a_mainnet_shaped_wallet_draws_no_warning() {
     assert_eq!(code, Some(1), "{output}");
     assert!(!output.contains(WALLET_WARNING), "{output}");
     assert!(output.contains("Failed to initialize"), "{output}");
+}
+
+/// What the binary prints when keep-awake is asked for on this platform.
+const KEEP_AWAKE_SAYS: &str = if cfg!(target_os = "macos") {
+    "Keep-awake is on"
+} else {
+    "Keep-awake is unsupported"
+};
+
+#[test]
+fn keep_awake_is_started_only_when_asked_for() {
+    for (extra, env, asked) in [
+        (&["--keep-awake"][..], &[][..], true),
+        (&[], &[("MINERTIM_KEEP_AWAKE", "1")], true),
+        (&[], &[], false),
+        (&[], &[("MINERTIM_KEEP_AWAKE", "off")], false),
+        (&[], &[("MINERTIM_KEEP_AWAKE", "maybe")], false),
+    ] {
+        let mut args = vec![POOL, "wallet"];
+        args.extend_from_slice(extra);
+        let (code, output) = run_with_env(&args, env);
+        assert_eq!(code, Some(1), "{args:?} {env:?}: {output}");
+        assert!(output.contains("Failed to initialize"), "{args:?} {env:?}: {output}");
+        assert_eq!(output.contains(KEEP_AWAKE_SAYS), asked, "{args:?} {env:?}: {output}");
+        let warned = env.iter().any(|(_, v)| *v == "maybe");
+        assert_eq!(
+            output.contains("unrecognised MINERTIM_KEEP_AWAKE"),
+            warned,
+            "{args:?} {env:?}: {output}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod keep_awake_macos {
+    use super::*;
+    use std::net::TcpListener;
+    use std::process::Child;
+
+    struct Reap(Child);
+
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// A miner held in its login by a pool that never replies.
+    fn waiting_miner(extra: &[&str]) -> (Reap, TcpListener, std::net::TcpStream) {
+        let pool = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("stratum+tcp://{}", pool.local_addr().unwrap());
+        let miner = Command::new(env!("CARGO_BIN_EXE_minertim"))
+            .args([url.as_str(), "wallet", "1"])
+            .args(extra)
+            .env_remove("MINERTIM_KEEP_AWAKE")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn minertim");
+        let miner = Reap(miner);
+        pool.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let stream = loop {
+            match pool.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) => assert!(Instant::now() < deadline, "no connection: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        (miner, pool, stream)
+    }
+
+    fn asserted_for(pid: u32) -> bool {
+        let out = Command::new("/usr/bin/pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .expect("pmset");
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).contains(&format!("Created for PID: {pid}."))
+    }
+
+    fn wait_for(pid: u32, held: bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while asserted_for(pid) != held {
+            assert!(Instant::now() < deadline, "assertion for {pid} did not become {held}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn the_assertion_is_for_the_miner_and_is_released_when_it_is_killed() {
+        let (mut miner, _pool, _stream) = waiting_miner(&["--keep-awake"]);
+        let pid = miner.0.id();
+        wait_for(pid, true);
+        // `Child::kill` is SIGKILL: the miner gets no chance to clean up.
+        miner.0.kill().expect("kill");
+        miner.0.wait().expect("wait");
+        wait_for(pid, false);
+    }
+
+    #[test]
+    fn nothing_is_asserted_by_default() {
+        // Keep-awake is started before the connection, so it would be there.
+        let (miner, _pool, _stream) = waiting_miner(&[]);
+        assert!(!asserted_for(miner.0.id()));
+    }
 }

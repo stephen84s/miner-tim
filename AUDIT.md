@@ -9918,3 +9918,40 @@ Found: the library test count was recorded as 276 (it is 283; minor, not
 predicted), and a nit that only `.` and `+` end the address, so `addr/rig` warns
 and a placeholder written that way is not refused (left as is). False positives:
 none. Ledger: `git show 0edb074:REVIEW_CLI-02.md`.
+
+### CLI-03 (2026-12-25): Optional keep-awake while mining (#107)
+
+**Request:** story #107. An overnight run stops when macOS sleeps.
+
+**Files:** `src/bin/keep_awake/mod.rs` (new), `src/bin/minertim.rs`,
+`tests/cli.rs`, `README.md`, `AUDIT.md`, `tasks/CLI-03.md`, `tasks/README.md`,
+`CLAUDE.md` (Current task).
+
+**Behaviour:** off by default. `--keep-awake` or `MINERTIM_KEEP_AWAKE` runs
+`/usr/bin/caffeinate -i -s -w <pid>`: the display may sleep, and `-w` releases
+the assertion when the miner ends, including by SIGKILL. A spawn failure or an
+exit within 500 ms logs one warning and mining continues; a later exit is warned
+about once at the next 10 s stats tick. Other platforms warn that it is
+unsupported. The flag takes no value, and a switch word such as `0` or `on`
+right after it exits 2; there is no `mining.conf` key.
+
+**Verification:** release tests on the rebased branch, macOS: lib 283 passed and
+4 ignored, binary 52, CLI 13; clippy with `-D warnings` clean. The implementer
+(Sonnet) reports 19 hand mutations, each failing a test. Two tests in
+`keep_awake::tests` and two in `keep_awake_macos` run only on macOS, so no CI job
+runs them: the Linux job cannot and the macOS job runs only the JIT gate.
+
+**Not established:** that the machine actually stays awake over a long idle
+period (the tests check the assertion, not sleep behaviour); closing the lid and
+behaviour on battery; startup
+takes about 0.5 s longer with the option on.
+
+**Review (Sonnet, pr-reviewer, round 1): mergeable, no blocker or major.**
+Expectation stated beforehand: mergeable after minors, likely about `-s` on
+battery and the tests CI does not run. Found: a `caffeinate` that died after
+startup went unnoticed, `--keep-awake 0` or `1` silently turned it on with one
+thread (neither predicted), and nits. Both minors are fixed in `e97c170`
+(release tests after it: lib 283, binary 54, CLI 13; clippy clean;
+`make run` with the variable exported was run). The stats-loop call has no
+automated test; it was checked by hand by killing the child. False positives:
+none. Ledger: `git show d17a433:REVIEW_CLI-03.md`.

@@ -9802,9 +9802,11 @@ an option was not read.
 **Files:** `src/bin/minertim.rs`, `tests/cli.rs`, `AUDIT.md`, `tasks/CLI-01.md`,
 `tasks/README.md`, `CLAUDE.md` (Current task).
 
-**Behaviour:** these now exit 2 with a one-line message: an unknown option, a
-fourth positional, a non-empty thread count or `--donate-level` value that does
-not parse, and a value option followed by another known option. The third
+**Behaviour:** once pool and wallet are given (with fewer arguments the usage
+text is printed, as before), these exit 2 with a one-line message: an unknown
+option, named by position only, a fourth positional, a non-empty thread count or `--donate-level` value that does
+not parse, and a value option followed by anything starting `--` (so a `RIG_ID`
+beginning `--` in `mining.conf` now needs `--rig-id=`). The third
 positional is the thread count wherever it appears. `--version` prints the
 version and exits 0, and the startup log shows it. The new messages do not echo
 values. **A malformed `THREADS` or `DONATE_LEVEL` in `mining.conf`, previously
@@ -9819,5 +9821,14 @@ that test returns early on a single-core machine. `mutants.sh` cannot reach
 `src/bin/`.
 
 **Not established:** the older switch warning and `--tls-fingerprint` error can
-still print a value that is not exactly a known option (for example
-`--native-loop --paswd=x` or `--native-loop=--pass=x`); read in code, not run.
+still print a value given in `=` form or starting with a single dash (for
+example `--native-loop=--pass=x`); read in code, not run.
+
+**Review (Sonnet, pr-reviewer, round 1): no blocker or major; fix minors.**
+Expectation stated beforehand: mergeable after minors, echo or parser
+disagreement the likeliest finds. Found: a secret fused to a mistyped option was
+echoed, a mistyped option after a value option was swallowed, whitespace-only
+values were treated differently by the checker and the parsers, stale comments.
+All addressed in `4b05f73` (release tests after it: lib 276, binary 40, CLI 7;
+clippy clean). False positives: none. Ledger:
+`git show a16860c:REVIEW_CLI-01.md`.

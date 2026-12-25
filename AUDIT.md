@@ -10036,3 +10036,26 @@ no false statement; ledger `05ff850`, local branch `docs-01-tarball` only.
 **Review (Sonnet, pr-reviewer, record only, `74fcd4d`): mergeable**, one nit
 (the wording of the reconnect miss, fixed). Expectation stated beforehand: none.
 Ledger: `git show ac5f6fc:REVIEW_CLI-04c.md`.
+
+### RELEASE-03 (2026-12-25): Version 0.1.4 (#109)
+
+**Request:** the owner approved releasing v0.1.4.
+
+**Files:** `Cargo.toml`, `Cargo.lock`, `CLAUDE.md` (version table, Current task),
+`README.md` (the supportxmr sentence), `RELEASING.md` (gate count 95 to 101),
+`AUDIT.md`, `tasks/`.
+
+**Behaviour:** the version and the Stratum agent string become 0.1.4.
+
+**Verification** (lead, this Mac, on the bumped tree): `make verify-jit` 101
+passed in debug and release; `make test` lib 301 (4 ignored), bin 55, CLI 14;
+`make audit` and `cargo clippy --all-targets -- -D warnings` passed.
+
+**Not established here:** the tag, the artifacts and publication, which follow
+the merge; no live pool session with a 0.1.4 build.
+
+**Review (Sonnet, pr-reviewer, round 1): PR mergeable; release notes not ready.**
+One major (the notes claimed a faster dataset build, which was never measured),
+two minors (a missing `make run` change; an overstated input check) and a nit,
+all fixed in the notes. Expectation stated beforehand: none. Ledger:
+`git show 54363e9:REVIEW_REL014.md`.

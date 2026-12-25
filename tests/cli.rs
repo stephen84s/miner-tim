@@ -54,3 +54,104 @@ fn help_is_still_printed_wherever_it_appears() {
         assert!(output.contains("Usage:"), "{args:?}: {output}");
     }
 }
+
+const POOL: &str = "127.0.0.1:1";
+
+#[test]
+fn a_bad_argument_exits_2_with_one_line_that_echoes_no_value() {
+    for (extra, named) in [
+        (&["--paswd=s3cret"][..], "argument 3"),
+        (&["--paswd", "s3cret"], "argument 3"),
+        (&["--passs3cret"], "argument 3"),
+        (&["--pass:s3cret"], "argument 3"),
+        (&["--native-loop", "--paswd=s3cret"], "--native-loop is missing"),
+        (&["--tls-fingerprint", "--passs3cret"], "--tls-fingerprint is missing"),
+        (&["-ps3cret"], "argument 3"),
+        (&["4", "s3cret"], "too many"),
+        (&["", "s3cret"], "too many"),
+        (&["--pass", "p", "s3cret"], "thread count"),
+        (&["--donate-level", "s3cret"], "--donate-level"),
+        (&["--donate-level=s3cret"], "--donate-level"),
+        (&["--native-loop", "--pass=s3cret"], "--native-loop is missing"),
+        (&["--verify-shares", "--pass=s3cret"], "--verify-shares is missing"),
+        (&["--tls-fingerprint", "--pass=s3cret"], "--tls-fingerprint is missing"),
+        (&["--pass", "--version"], "--pass is missing"),
+        (&["--rig-id", "--native-loop", "off"], "--rig-id is missing"),
+    ] {
+        let mut args = vec![POOL, "wallet"];
+        args.extend_from_slice(extra);
+        let (code, output) = run(&args);
+        assert_eq!(code, Some(2), "{args:?}: {output}");
+        assert!(!output.contains("s3cret"), "{args:?}: {output}");
+        assert_eq!(output.lines().count(), 1, "{args:?}: {output}");
+        assert!(output.starts_with("Usage error:"), "{args:?}: {output}");
+        assert!(output.contains(named), "{args:?}: {output}");
+    }
+}
+
+#[test]
+fn version_is_printed_and_nothing_else_happens() {
+    let expected = format!("minertim {}\n", env!("CARGO_PKG_VERSION"));
+    for args in [
+        &["--version"][..],
+        &[POOL, "--version"],
+        &[POOL, "wallet", "--version"],
+        &["--version", "wallet"],
+    ] {
+        let (code, output) = run(args);
+        assert_eq!(code, Some(0), "{args:?}: {output}");
+        assert_eq!(output, expected, "{args:?}");
+    }
+    let (code, output) = run(&[POOL, "wallet", "--help", "--version"]);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(output.contains("Usage:"), "{output}");
+    assert!(output.contains("--version"), "{output}");
+}
+
+/// Arguments that pass the check go on to connect, which fails: nothing
+/// listens on the port.
+#[test]
+fn accepted_arguments_reach_the_connection_and_log_the_version() {
+    let pin = "ab".repeat(32);
+    let tls_pool = format!("stratum+ssl://{POOL}");
+    for args in [
+        vec![POOL, "wallet"],
+        // Everything `make run` can put on the command line.
+        vec![
+            &tls_pool, "wallet", "2", "--donate-level", "5", "--native-loop", "off",
+            "--verify-shares", "on", "--tls-fingerprint", &pin, "--rig-id", "-my rig",
+        ],
+        // One dash and no option, so it is the password.
+        vec![POOL, "wallet", "--pass", "-x"],
+        // Trailing bare flags and empty values are tolerated.
+        vec![POOL, "wallet", " ", "--donate-level", " ", "--native-loop", "", "--pass"],
+    ] {
+        let (code, output) = run(&args);
+        assert_eq!(code, Some(1), "{args:?}: {output}");
+        assert!(!output.contains("Usage error"), "{args:?}: {output}");
+        assert!(output.contains("Failed to initialize"), "{args:?}: {output}");
+        let version = format!("MinerTim {}", env!("CARGO_PKG_VERSION"));
+        assert!(output.contains(&version), "{args:?}: {output}");
+    }
+}
+
+/// Asking for every core draws a warning before the connection is tried, which
+/// shows the count was used. The default leaves a core free and draws none.
+#[test]
+fn a_thread_count_after_an_option_is_used() {
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        return;
+    }
+    let (_, output) = run(&[POOL, "wallet", "--pass", "p", "100000"]);
+    assert!(output.contains("leaves none for the pool receiver"), "{output}");
+}
+
+#[test]
+fn an_empty_thread_count_warns_and_uses_the_default() {
+    for empty in ["", " "] {
+        let (code, output) = run(&[POOL, "wallet", empty]);
+        assert_eq!(code, Some(1), "{empty:?}: {output}");
+        assert!(output.contains("the thread count is empty"), "{empty:?}: {output}");
+        assert!(!output.contains("Usage error"), "{empty:?}: {output}");
+    }
+}

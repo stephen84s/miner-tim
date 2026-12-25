@@ -23,25 +23,32 @@ Handed off: nothing. The diff touches no JIT, workflow, Makefile or script path.
   Established and leaves #68 open; the prefetch had no measured effect. The
   only figure is 2.9% fewer instructions per item. PERF-04 later says #68's
   timing acceptance is still unmet. Delete the clause.
-- **F2 (major). A breaking change for source builds is missing.** `make run`
-  now ignores `POOL`, `WALLET`, `THREADS`, `DONATE_LEVEL`, `NATIVE_LOOP`,
-  `VERIFY_SHARES`, `TLS_FINGERPRINT`, `PASS`, `RIG_ID` and `BACKUP_POOLS`
-  inherited from the shell, and refuses `make -e` when it replaces one (CI-05,
-  `Makefile`). In v0.1.3 `WALLET=addr make run` worked; it now fails with
-  "WALLET is required". An exported `POOL` is ignored (with a warning) and
-  mining goes to `mining.conf`'s pool or the default. `make run WALLET=addr`
-  still works.
+- **F2 (minor; was major, corrected). A change for source builds is missing.**
+  `make run` now ignores its ten `mining.conf` keys when they come from the
+  shell environment, and refuses `make -e` when it replaces one (CI-05). This
+  changes behaviour only for a key that `mining.conf` does not assign, or with
+  no `mining.conf`: an assigned key already beat the environment in v0.1.3
+  (`-include` then `?=`). In that case `WALLET=addr make run` used to work and
+  now fails with "WALLET is required", and an exported `POOL` is ignored with a
+  warning. Keys on the make command line and the binary's own `MINERTIM_*`
+  variables are unaffected.
 - **F3 (minor). "Mistyped options and values are now refused" overstates.**
-  A mistyped `--native-loop` or `--verify-shares` value (including
-  `NATIVE_LOOP`/`VERIFY_SHARES` in `mining.conf`) still only warns and takes the
-  safe direction (`parse_switch_with`); `--donate-level 200` is still clamped.
-  What is refused: unknown options, extra positionals, a missing option value,
-  a non-numeric thread count or donate level.
+  A mistyped `--native-loop` or `--verify-shares` value (including from
+  `mining.conf`) still only warns and takes the safe direction;
+  `--donate-level 200` is still clamped. A missing value is refused only when
+  another option follows (for `--pass`/`--rig-id`, only a known option). A
+  value option at the end of the command is not refused by `check_args`.
+  What is refused: unknown options, extra positionals, a non-numeric thread
+  count or donate level, and that missing-value case.
 - **F4 (nit). "a 10 s limit on each connection attempt".** The bound is on the
   TCP connect, per resolved address (`connect_any`); TLS and login are not
   covered by it.
-- **F5 (minor, AUDIT.md). RELEASE-03 has no `Review` paragraph** and records no
-  expectation stated before this review. Add both before merge.
+
+## To do before merge (process, not a defect)
+
+Add `**Review (Sonnet, pr-reviewer, round 1): ...**` to the RELEASE-03 entry
+with this ledger's sha. I saw no expectation for this review in the entry or
+`tasks/RELEASE-03.md`; one may have been recorded elsewhere.
 
 ## Checked and true
 
@@ -65,5 +72,6 @@ Handed off: nothing. The diff touches no JIT, workflow, Makefile or script path.
 
 ## Verdict
 
-PR #116: mergeable once CI is green and F5 is done. No finding in its code or
-docs diff. Release notes: fix F1 and F2 before publishing; F3 and F4 advised.
+PR #116: no defect in its diff; mergeable once CI is green and the review
+paragraph is added. Release notes: fix F1 before publishing; F2 and F3
+advised; F4 optional.

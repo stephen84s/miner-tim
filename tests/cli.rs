@@ -68,6 +68,11 @@ fn a_bad_argument_exits_2_with_one_line_that_echoes_no_value() {
         (&["--pass", "p", "s3cret"], "thread count"),
         (&["--donate-level", "s3cret"], "--donate-level"),
         (&["--donate-level=s3cret"], "--donate-level"),
+        (&["--native-loop", "--pass=s3cret"], "--native-loop is missing"),
+        (&["--verify-shares", "--pass=s3cret"], "--verify-shares is missing"),
+        (&["--tls-fingerprint", "--pass=s3cret"], "--tls-fingerprint is missing"),
+        (&["--pass", "--version"], "--pass is missing"),
+        (&["--rig-id", "--native-loop", "off"], "--rig-id is missing"),
     ] {
         let mut args = vec![POOL, "wallet"];
         args.extend_from_slice(extra);
@@ -112,7 +117,10 @@ fn accepted_arguments_reach_the_connection_and_log_the_version() {
             &tls_pool, "wallet", "2", "--donate-level", "5", "--native-loop", "off",
             "--verify-shares", "on", "--tls-fingerprint", &pin, "--rig-id", "-my rig",
         ],
-        vec![POOL, "wallet", "--pass", "--version"],
+        // Starts with '-' but is no option, so it is the password.
+        vec![POOL, "wallet", "--pass", "-x"],
+        // Trailing bare flags and empty values are tolerated.
+        vec![POOL, "wallet", "--native-loop", "", "--pass"],
     ] {
         let (code, output) = run(&args);
         assert_eq!(code, Some(1), "{args:?}: {output}");

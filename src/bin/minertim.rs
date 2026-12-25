@@ -362,6 +362,12 @@ const VALUE_OPTIONS: [&str; 7] = [
     "--backup-pool",
 ];
 
+/// Whether `arg` is an option this binary knows, with or without `=value`.
+fn is_known_option(arg: &str) -> bool {
+    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+    VALUE_OPTIONS.contains(&name) || matches!(name, "--help" | "-h" | "--version")
+}
+
 /// Whether `--version` appears other than as another option's value.
 fn version_requested(args: &[String]) -> bool {
     let mut rest = args.iter().skip(1);
@@ -379,9 +385,9 @@ fn version_requested(args: &[String]) -> bool {
 /// Refuse unknown options, extra positionals, and a thread count or donate
 /// level that does not parse. Returns the thread count, if one was given.
 ///
-/// Every value option consumes the next argument whatever it looks like, as
-/// each of the option parsers does. The messages never repeat a value: it may
-/// be a password.
+/// A value option consumes the next argument, as each of the option parsers
+/// does. A known option there is refused: the parser would swallow it, and
+/// might print it. The messages never repeat a value: it may be a password.
 fn check_args(args: &[String]) -> Result<Option<u32>, String> {
     let check_donate_level = |value: &str| {
         if value.is_empty() || value.parse::<u8>().is_ok() {
@@ -399,9 +405,12 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
     let mut rest = args.iter().enumerate().skip(1);
     while let Some((i, arg)) = rest.next() {
         if VALUE_OPTIONS.contains(&arg.as_str()) {
-            let value = rest.next();
+            let value = rest.next().map_or("", |(_, v)| v.as_str());
+            if is_known_option(value) {
+                return Err(format!("Usage error: {arg} is missing its value. See --help."));
+            }
             if arg == "--donate-level" {
-                check_donate_level(value.map_or("", |(_, v)| v))?;
+                check_donate_level(value)?;
             }
             continue;
         }
@@ -930,6 +939,33 @@ mod tests {
         for flag in VALUE_OPTIONS.into_iter().filter(|f| *f != "--donate-level") {
             assert_eq!(checked(&[flag, "-x"]), Ok(None), "{flag}");
             assert_eq!(checked(&[flag, "extra", "4"]), Ok(Some(4)), "{flag}");
+        }
+    }
+
+    #[test]
+    fn a_known_option_where_a_value_belongs_is_refused() {
+        let known = VALUE_OPTIONS.into_iter().chain(["--help", "-h", "--version"]);
+        for flag in VALUE_OPTIONS {
+            for next in known.clone() {
+                for next in [next.to_string(), format!("{next}=s3cret")] {
+                    assert_eq!(
+                        checked(&[flag, &next]),
+                        Err(format!("Usage error: {flag} is missing its value. See --help.")),
+                        "{flag} {next}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_that_only_resembles_an_option_is_consumed() {
+        for flag in VALUE_OPTIONS.into_iter().filter(|f| *f != "--donate-level") {
+            for value in ["--passw", "--passw=1", "-pass", "pass", "-x=--pass"] {
+                assert_eq!(checked(&[flag, value]), Ok(None), "{flag} {value}");
+            }
+            // The `=` form carries its value, so nothing after it is swallowed.
+            assert_eq!(checked(&[&format!("{flag}=--pass")]), Ok(None), "{flag}=");
         }
     }
 

@@ -9783,6 +9783,12 @@ defect in the fix, not in what round 1 read).
 **Review (Sonnet, pr-reviewer, round 2): no blocker or major.** Found: the N3
 fix named the wrong two limits (R1), and two nits in the round 1 paragraph (R2,
 R3), all addressed. False positives: none. Ledger:
-`git show 3319b8b:REVIEW_PROC-12b.md`.
+`git show 3319b8b:REVIEW_PROC-12b.md`. No expectation was stated beforehand. Missed: nothing
+known.
+
+**Review (Sonnet, pr-reviewer, round 3, last fix only): no blocker, major or
+minor.** One optional nit (S1, the two sentences above that round 2's paragraph
+lacked), folded in here. No expectation was stated beforehand. False positives:
+none. Ledger: `git show c9428be:REVIEW_PROC-12c.md`.
 
 **Verification:** documentation only; no build or test was run.

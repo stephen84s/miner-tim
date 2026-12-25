@@ -10020,7 +10020,7 @@ the release binary against two local fake pools on the first commit
 CI; the pool display during a mid-run failover.
 
 **Review (Opus, pr-reviewer, round 1, `623ba54`): not mergeable.** One major
-(a ~5 s reconnect usually falls between ticks, so the rate dropped unmarked),
+(a ~5 s reconnect often falls between ticks, so the rate dropped unmarked),
 three minors (too-short job and dead workers read as mining; `avg` unmarked),
 two nits. No prediction was written beforehand. No false positive found.
 Ledger: `git show 71008b9:REVIEW_CLI-04.md`.
@@ -10032,3 +10032,7 @@ beforehand: nothing worse than minor. Ledger:
 
 **Note on DOCS-01:** its second review (Sonnet, pr-reviewer, on `30e1772`) found
 no false statement; ledger `05ff850`, local branch `docs-01-tarball` only.
+
+**Review (Sonnet, pr-reviewer, record only, `74fcd4d`): mergeable**, one nit
+(the wording of the reconnect miss, fixed). Expectation stated beforehand: none.
+Ledger: `git show ac5f6fc:REVIEW_CLI-04c.md`.

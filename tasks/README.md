@@ -79,3 +79,4 @@ Newest last.
 - **[MEM-04](MEM-04.md)** — A script to measure peak memory across a seed change (#69). *(Completed)*
 - **[PERF-04](PERF-04.md)** — The native loop reads the dataset with LDNP and PLDL1STRM, now the default (#70). *(Completed)*
 - **[PROC-12](PROC-12.md)** — Add a product-manager agent. *(Completed)*
+- **[CLI-01](CLI-01.md)** — Reject mistyped options and values, and add --version (#103). *(Completed)*

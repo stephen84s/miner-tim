@@ -432,8 +432,8 @@
 
 ## Current task
 
-**PROC-12 — A product-manager agent that proposes user stories.**
-Completed. See [`tasks/PROC-12.md`](tasks/PROC-12.md).
+**CLI-01 — Mistyped options and values are refused; `--version` added (#103).**
+Completed. See [`tasks/CLI-01.md`](tasks/CLI-01.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

@@ -9792,3 +9792,32 @@ lacked), folded in here. No expectation was stated beforehand. False positives:
 none. Ledger: `git show c9428be:REVIEW_PROC-12c.md`.
 
 **Verification:** documentation only; no build or test was run.
+
+### CLI-01 (2026-12-25): Reject mistyped options and values; add --version (#103)
+
+**Request:** story #103. Unknown options were ignored, an unparseable thread
+count or `--donate-level` silently became the default, and a thread count after
+an option was not read.
+
+**Files:** `src/bin/minertim.rs`, `tests/cli.rs`, `AUDIT.md`, `tasks/CLI-01.md`,
+`tasks/README.md`, `CLAUDE.md` (Current task).
+
+**Behaviour:** these now exit 2 with a one-line message: an unknown option, a
+fourth positional, a non-empty thread count or `--donate-level` value that does
+not parse, and a value option followed by another known option. The third
+positional is the thread count wherever it appears. `--version` prints the
+version and exits 0, and the startup log shows it. The new messages do not echo
+values. **A malformed `THREADS` or `DONATE_LEVEL` in `mining.conf`, previously
+ignored, now stops `make run`.** Fail-safe directions of the two switches for
+unparseable values are unchanged.
+
+**Verification** (implementer, Sonnet, macOS): release tests lib 276 passed and
+4 ignored, binary 40, CLI 7; clippy with `-D warnings` clean. Each new rejection
+was broken by hand and a test failed. One break, `main` going back to
+`args.get(3)`, survived until `a_thread_count_after_an_option_is_used` was added;
+that test returns early on a single-core machine. `mutants.sh` cannot reach
+`src/bin/`.
+
+**Not established:** the older switch warning and `--tls-fingerprint` error can
+still print a value that is not exactly a known option (for example
+`--native-loop --paswd=x` or `--native-loop=--pass=x`); read in code, not run.

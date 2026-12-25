@@ -27,6 +27,9 @@ Blocker / major: none.
 3. Reminder, not a finding: add the review paragraph, with the expectation above, to the entry.
 
 ## Verified
+- Empty wallet: refused although #104 names only the placeholder. Considered, not a finding: the Makefile
+  already requires WALLET and reconnect() already refuses an empty one. P2Pool with an empty login not tested.
+- tasks/CLI-02.md: all three claims (exit 2, warn and continue, checksum not verified) hold.
 - Release tests (outside sandbox, loopback bind): lib 283/4 ignored, bin 46, CLI 10. Clippy
   all-targets -D warnings clean.
 - make run, POOL=127.0.0.1:1 BACKUP_POOLS=: placeholder (bare, double-quoted, quoted .rig), WALLET='""'
@@ -42,7 +45,8 @@ Blocker / major: none.
 ## Not verified
 - "25 hand mutations": no list; I ran 9 of my own.
 - Real P2Pool / proxy / pool login (only 127.0.0.1:1 and loopback test listeners).
-- CI was still running when read (lint green).
+- CI: lint, audit, test, mutation green; both JIT jobs still running when last read.
 
 ## Verdict
-Mergeable. One minor (record accuracy) worth fixing first, one nit.
+Code is mergeable as is. Correct 276 to 283 in the CLI-02 entry before merge, in the same edit that
+adds the review paragraph; no round 2 needed for that. One nit.

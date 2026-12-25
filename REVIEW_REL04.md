@@ -21,13 +21,17 @@ CI or bench files in the diff; nothing to hand off. Release and tag not modified
 
 ## Not verified
 - `--version` output and the closed-port run (I did not execute the downloaded binary).
+- That `make dist` at 0664fe9 built the binary: timestamps, the agent string and the bundled docs
+  are consistent with it, not proof.
+- The lead's own download and check (not witnessed; checksum and unpack reproduced independently).
 - Owner approval; that `git tag` rather than another command created the tag.
 - PR CI was still queued or in progress at review time.
 
 ## Findings
-- minor (process): RELEASE-04 is a new task ID with an AUDIT entry but no tasks/RELEASE-04.md,
-  no tasks/README.md line, and CLAUDE.md "Current task" still names RELEASE-03
-  (CLAUDE.md Operational Protocol step 4).
+- nit (process, optional; not a false statement): RELEASE-04 has no tasks/RELEASE-04.md or
+  tasks/README.md line, and CLAUDE.md "Current task" names RELEASE-03. Step 4 says "add or
+  update", and the PR did update RELEASE-03.md to point here, so this is arguable. Of all
+  AUDIT.md `###` IDs, only DOC-01, PROC-02/03/04 (older) and RELEASE-04 lack a task file.
 
 No inaccurate statement found.
 
@@ -35,5 +39,8 @@ No inaccurate statement found.
 - Issue #109 is open and PR #117 has no closing reference; close it by hand if the record completes it.
 - No expected findings were written down before this review, as far as I was told.
 
+- Before merge, add `**Review (Sonnet, pr-reviewer, round 1): ...**` to the RELEASE-04 entry
+  (in place; it is not on main), with this ledger's sha.
+
 ## Verdict
-Mergeable once CI is green. The one minor does not block.
+Mergeable once CI is green. The nit does not block.

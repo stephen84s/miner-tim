@@ -85,3 +85,4 @@ Newest last.
 - **[CLI-03](CLI-03.md)** — Optional keep-awake while mining (#107). *(Completed)*
 - **[DOCS-01](DOCS-01.md)** — Instructions for the downloaded release (#108). *(Completed)*
 - **[CLI-04](CLI-04.md)** — The stats line says why it is not hashing (#106). *(Completed)*
+- **[RELEASE-03](RELEASE-03.md)** — Version 0.1.4 (#109). *(Completed)*

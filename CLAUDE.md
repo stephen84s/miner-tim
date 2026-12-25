@@ -432,8 +432,8 @@
 
 ## Current task
 
-**CLI-04 — The stats line says why it is not hashing (#106).**
-Completed. See [`tasks/CLI-04.md`](tasks/CLI-04.md).
+**RELEASE-03 — Version 0.1.4 (#109).**
+Completed. See [`tasks/RELEASE-03.md`](tasks/RELEASE-03.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the
@@ -541,7 +541,7 @@ Linux"; no Linux throughput has ever been measured.
 
 | Component | Version |
 |---|---|
-| MinerTim | 0.1.3 (`Cargo.toml`; drives the Stratum agent string) |
+| MinerTim | 0.1.4 (`Cargo.toml`; drives the Stratum agent string) |
 | Rust toolchain | 1.97.1 (pinned in CI) |
 | Rust edition | 2024 |
 | serde_json | 1.0 |

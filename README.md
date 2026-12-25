@@ -29,7 +29,7 @@ Replace both placeholders. `mining.conf` and `make` are for building from source
 the downloaded program takes its settings on the command line, and
 `./minertim --help` lists them. A pool with a self-signed certificate, which
 includes `pool.supportxmr.com`, also needs `--tls-fingerprint` (see below). The
-published v0.1.3 release cannot log in to supportxmr at all; use another pool.
+v0.1.3 release and earlier cannot log in to supportxmr at all; use 0.1.4 or later.
 
 The program is not notarised by Apple. If macOS refuses to run it or it seems to
 hang, and the checksum above matched, remove the download mark with

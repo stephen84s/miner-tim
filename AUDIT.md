@@ -9984,3 +9984,51 @@ in to supportxmr even with pins (minor, not predicted), and two nits (the exampl
 config's header; a quarantined binary may hang rather than be refused). All
 addressed in wording. False positives: none. Ledger:
 `git show b35039b:REVIEW_DOCS-01.md`.
+
+### CLI-04 (2026-12-25): The stats line says why it is not hashing (#106)
+
+**Request:** story #106: name the state when not mining, do not let a low rate
+read as a slow miner, and show the active pool when backups are configured.
+
+**Files:** `src/miner.rs`, `src/pool_connection.rs`, `src/bin/minertim.rs`,
+`tests/cli.rs`, `AUDIT.md`, `tasks/CLI-04.md`, `tasks/README.md`, `CLAUDE.md`
+(Current task).
+
+**Behaviour** (display only):
+- `NOT MINING: <reason> | ` for, in this order of precedence: all worker threads
+  stopped, reconnecting, job refused, building the dataset, waiting for a job,
+  job blob too short.
+- `*` on each 1m/5m/10m rate whose window includes time not mining, and on `avg`
+  when the rate it comes from is marked. Short pauses are counted by an atomic
+  counter, so one that falls between two 10 s samples is still marked.
+- With backup pools, `Pool: <address>` is appended, without anything up to `@`.
+
+**Known limits:** an rx/2 job in a login reply reads as reconnecting; the wait of
+up to 5 s to free the old dataset reads as mining; if only some workers die the
+line shows a lower, unmarked rate; only the one-worker case of "all workers
+stopped" is tested; donation switches now mark the averages. Seen while doing
+this and not changed: a pool argument containing `user:pass@` is printed raw by
+existing log lines.
+
+**Verification:** round 2 reviewer on `0c2265a`, macOS: debug suite lib 301
+passed (4 ignored), bin 55, CLI 14; clippy `-D warnings` clean; 13 of 15
+mutations caught. Implementer: release suite with the same counts; a live run of
+the release binary against two local fake pools on the first commit
+(`623ba54`), not repeated after the fixes.
+
+**Not established:** a live pool; any hashrate effect; x86_64 or Linux outside
+CI; the pool display during a mid-run failover.
+
+**Review (Opus, pr-reviewer, round 1, `623ba54`): not mergeable.** One major
+(a ~5 s reconnect usually falls between ticks, so the rate dropped unmarked),
+three minors (too-short job and dead workers read as mining; `avg` unmarked),
+two nits. No prediction was written beforehand. No false positive found.
+Ledger: `git show 71008b9:REVIEW_CLI-04.md`.
+
+**Review (Opus, pr-reviewer, round 2, `0c2265a`): mergeable**, no blocker, major
+or minor; two nits (the known limits on worker failure above). Expectation stated
+beforehand: nothing worse than minor. Ledger:
+`git show d97dc8f:REVIEW_CLI-04b.md`.
+
+**Note on DOCS-01:** its second review (Sonnet, pr-reviewer, on `30e1772`) found
+no false statement; ledger `05ff850`, local branch `docs-01-tarball` only.

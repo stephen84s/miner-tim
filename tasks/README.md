@@ -84,3 +84,4 @@ Newest last.
 - **[CLI-02](CLI-02.md)** — Refuse the placeholder wallet; warn on a suspicious one (#104). *(Completed)*
 - **[CLI-03](CLI-03.md)** — Optional keep-awake while mining (#107). *(Completed)*
 - **[DOCS-01](DOCS-01.md)** — Instructions for the downloaded release (#108). *(Completed)*
+- **[CLI-04](CLI-04.md)** — The stats line says why it is not hashing (#106). *(Completed)*

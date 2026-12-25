@@ -432,8 +432,8 @@
 
 ## Current task
 
-**DOCS-01 — Instructions for the downloaded release (#108).**
-Completed. See [`tasks/DOCS-01.md`](tasks/DOCS-01.md).
+**CLI-04 — The stats line says why it is not hashing (#106).**
+Completed. See [`tasks/CLI-04.md`](tasks/CLI-04.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

@@ -205,7 +205,7 @@ fn main() {
         log::warn!("{}", native_loop_disabled_warning_for_target());
     }
     // Before `initialize`, so that the dataset build is covered too.
-    let _keep_awake = keep_awake::requested(&args).then(keep_awake::enable);
+    let mut caffeinate = keep_awake::requested(&args).then(keep_awake::enable).flatten();
 
     log::info!(
         "Donation: donate-level {}% of mining time, split 50/50 between the MinerTim \
@@ -243,6 +243,8 @@ fn main() {
         if !mining_active.load(Ordering::SeqCst) {
             break;
         }
+        // After the break: Ctrl+C reaches `caffeinate` too.
+        keep_awake::check(&mut caffeinate);
 
         let snap = miner.snapshot_hashrates();
         let accepted = miner.get_accepted_shares();
@@ -426,6 +428,9 @@ const VALUE_OPTIONS: [&str; 7] = [
     "--backup-pool",
 ];
 
+/// The values the `on|off` switches take.
+const SWITCH_WORDS: [&str; 8] = ["on", "off", "true", "false", "yes", "no", "1", "0"];
+
 /// The options that stand alone.
 const FLAG_OPTIONS: [&str; 4] = ["--help", "-h", "--version", keep_awake::FLAG];
 
@@ -495,6 +500,11 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
             continue;
         }
         if FLAG_OPTIONS.contains(&arg.as_str()) {
+            // `--keep-awake 1` would otherwise mine with one thread.
+            let next = args.get(i + 1).map_or("", String::as_str).trim();
+            if arg == keep_awake::FLAG && SWITCH_WORDS.iter().any(|w| next.eq_ignore_ascii_case(w)) {
+                return Err("Usage error: --keep-awake takes no value. See --help.".to_string());
+            }
             continue;
         }
         if arg.starts_with('-') {
@@ -1095,6 +1105,27 @@ mod tests {
         }
         assert_eq!(checked(&["--help", "-h", "--version", "--keep-awake"]), Ok(None));
         assert_eq!(checked(&["--keep-awake", "4"]), Ok(Some(4)));
+    }
+
+    #[test]
+    fn a_value_for_keep_awake_is_refused_and_a_thread_count_is_not() {
+        let refused = Err("Usage error: --keep-awake takes no value. See --help.".to_string());
+        for word in ["0", "1", "on", "off", "true", "false", "yes", "no", "ON", " 1 "] {
+            assert_eq!(checked(&["--keep-awake", word]), refused, "{word:?}");
+            assert_eq!(checked(&["4", "--keep-awake", word]), refused, "4 {word:?}");
+        }
+        for (extra, threads) in [
+            (&["--keep-awake", "8"][..], Some(8)),
+            (&["--keep-awake", "10"], Some(10)),
+            (&["--keep-awake", ""], None),
+            // No other stand-alone option is affected.
+            (&["--version", "1"], Some(1)),
+            // Only the argument right after the flag.
+            (&["1", "--keep-awake"], Some(1)),
+            (&["--keep-awake", "--pass", "p", "1"], Some(1)),
+        ] {
+            assert_eq!(checked(extra), Ok(threads), "{extra:?}");
+        }
     }
 
     #[test]

@@ -48,6 +48,19 @@ fn acquire(program: &str) -> Option<Child> {
     }
 }
 
+/// Warn if the child has exited since startup. Reaps it and clears `child`, so
+/// the warning is given once.
+pub fn check(child: &mut Option<Child>) {
+    let Some(running) = child else { return };
+    let why = match running.try_wait() {
+        Ok(None) => return,
+        Ok(Some(status)) => format!("caffeinate exited ({status})"),
+        Err(e) => format!("could not check caffeinate: {e}"),
+    };
+    log::warn!("Keep-awake is no longer on, the system may sleep: {why}");
+    *child = None;
+}
+
 /// Start `program` as `caffeinate`, watching `pid`, and fail if it exits within
 /// `grace`. No `-d`: the display may sleep.
 fn start(program: &str, pid: u32, grace: Duration) -> Result<Child, String> {
@@ -133,10 +146,40 @@ mod tests {
         fn flush(&self) {}
     }
 
+    fn capture_logs() {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            log::set_logger(&Capture).expect("no other test installs a logger");
+            log::set_max_level(log::LevelFilter::Trace);
+        });
+    }
+
+    #[test]
+    fn a_child_that_exits_later_is_warned_about_once_and_reaped() {
+        capture_logs();
+        let mut child = Some(Command::new("/bin/sleep").arg("60").spawn().expect("sleep"));
+        check(&mut child);
+        check(&mut child);
+        assert!(child.is_some(), "a running child was given up");
+        assert_eq!(LOGGED.take(), [], "warned about a running child");
+
+        child.as_mut().unwrap().kill().expect("kill");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.is_some() {
+            assert!(Instant::now() < deadline, "the exit was not noticed");
+            check(&mut child);
+            thread::sleep(Duration::from_millis(20));
+        }
+        check(&mut child);
+        let logged = LOGGED.take();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert_eq!(logged[0].0, log::Level::Warn, "{logged:?}");
+        assert!(logged[0].1.starts_with("Keep-awake is no longer on"), "{logged:?}");
+    }
+
     #[test]
     fn a_failure_to_acquire_warns_once_and_carries_on() {
-        log::set_logger(&Capture).expect("no other test installs a logger");
-        log::set_max_level(log::LevelFilter::Trace);
+        capture_logs();
         assert!(acquire("/usr/bin/false").is_none());
         let logged = LOGGED.take();
         assert_eq!(logged.len(), 1, "{logged:?}");

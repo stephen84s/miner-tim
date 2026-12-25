@@ -211,8 +211,11 @@ A Mac that sleeps stops mining. Start with `--keep-awake`, or set
 `MINERTIM_KEEP_AWAKE=on`, to stop it from sleeping on idle while the miner runs.
 It is off by default:
 
+`mining.conf` has no key for this. With `make run`, export the variable instead:
+
 ```bash
-MINERTIM_KEEP_AWAKE=on make run
+export MINERTIM_KEEP_AWAKE=on
+make run
 ```
 
 It runs macOS's own `caffeinate`, which lets go when the miner exits, even if it

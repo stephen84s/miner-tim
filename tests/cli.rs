@@ -83,6 +83,8 @@ fn a_bad_argument_exits_2_with_one_line_that_echoes_no_value() {
         (&["--tls-fingerprint", "--pass=s3cret"], "--tls-fingerprint is missing"),
         (&["--pass", "--version"], "--pass is missing"),
         (&["--rig-id", "--native-loop", "off"], "--rig-id is missing"),
+        (&["--keep-awake", "1"], "--keep-awake takes no value"),
+        (&["--keep-awake", "0"], "--keep-awake takes no value"),
     ] {
         let mut args = vec![POOL, "wallet"];
         args.extend_from_slice(extra);

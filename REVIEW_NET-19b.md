@@ -42,3 +42,15 @@ not run this test.
 
 ## Lead to-do
 Add the round 2 review paragraph to AUDIT.md with this ledger's sha.
+
+## #105 failover criterion
+Considered met: the new test covers startup failover through the real
+`connect()`, which `reconnect()` also calls. Mid-session failover against a
+hanging pool is untested, and AUDIT.md says so.
+
+The "do not run this test" line above was checked against JIT_FILTERS in
+scripts/verify-jit.sh: no filter matches it.
+
+## Verdict
+No findings. Mergeable once jit-macos is green; it was still pending at the last
+query. All other checks pass.

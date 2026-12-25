@@ -9888,3 +9888,33 @@ history). The two minors are fixed in `f6483e1`. False positives: none. Ledger:
 **Review (Sonnet, pr-reviewer, round 2): no findings.** No expectation was
 stated beforehand. The Linux `test` job ran the hanging-pool test and passed.
 Ledger: `git show a4b1e77:REVIEW_NET-19b.md`.
+
+### CLI-02 (2026-12-25): Refuse the placeholder wallet; warn on a suspicious one (#104)
+
+**Request:** story #104. The example config ships a placeholder wallet and
+nothing checked it.
+
+**Files:** `src/bin/minertim.rs`, `tests/cli.rs`, `AUDIT.md`, `tasks/CLI-02.md`,
+`tasks/README.md`, `CLAUDE.md` (Current task).
+
+**Behaviour:** an empty wallet or the placeholder (also with a `.worker` or
+`+diff` suffix) exits 2 before anything connects. A wallet that does not look
+like a mainnet address logs one warning, without printing it, and mining
+continues. "Looks like" means base58, 95 characters starting `4` or `8`, or 106
+starting `4`, before any suffix.
+
+**Verification** (implementer, Sonnet, macOS): release tests lib 283 passed and
+4 ignored, binary 46, CLI 10; clippy with `-D warnings` clean. 25 hand mutations
+of the new code, each failed a test. `mutants.sh` cannot reach `src/bin/`.
+
+**Not established:** the checksum is not verified, so a mistyped character that
+is still valid base58 passes silently; testnet and stagenet addresses warn. Seen
+while reading, not changed: the wallet is printed at `RUST_LOG=debug`, since the
+login log redacts `pass` and `rigid` but not `login`.
+
+**Review (Sonnet, pr-reviewer, round 1): no blocker or major.** Expectation
+stated beforehand: mergeable, nits or a minor about an unhandled suffix format.
+Found: the library test count was recorded as 276 (it is 283; minor, not
+predicted), and a nit that only `.` and `+` end the address, so `addr/rig` warns
+and a placeholder written that way is not refused (left as is). False positives:
+none. Ledger: `git show 0edb074:REVIEW_CLI-02.md`.

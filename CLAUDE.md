@@ -432,8 +432,8 @@
 
 ## Current task
 
-**NET-19 — Each pool TCP connect attempt is bounded to 10 s (#105).**
-Completed. See [`tasks/NET-19.md`](tasks/NET-19.md).
+**CLI-02 — The placeholder wallet is refused; a suspicious one warns (#104).**
+Completed. See [`tasks/CLI-02.md`](tasks/CLI-02.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

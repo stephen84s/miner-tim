@@ -362,12 +362,6 @@ const VALUE_OPTIONS: [&str; 7] = [
     "--backup-pool",
 ];
 
-/// Whether `arg` is an option this binary knows, with or without `=value`.
-fn is_known_option(arg: &str) -> bool {
-    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
-    VALUE_OPTIONS.contains(&name) || matches!(name, "--help" | "-h" | "--version")
-}
-
 /// Whether `--version` appears other than as another option's value.
 fn version_requested(args: &[String]) -> bool {
     let mut rest = args.iter().skip(1);
@@ -386,11 +380,12 @@ fn version_requested(args: &[String]) -> bool {
 /// level that does not parse. Returns the thread count, if one was given.
 ///
 /// A value option consumes the next argument, as each of the option parsers
-/// does. A known option there is refused: the parser would swallow it, and
-/// might print it. The messages never repeat a value: it may be a password.
+/// does. An argument starting `--`, or `-h`, is refused there: the parser would
+/// swallow it, and might print it. No message here repeats an argument, known
+/// or not: it may be a password, or have one attached.
 fn check_args(args: &[String]) -> Result<Option<u32>, String> {
     let check_donate_level = |value: &str| {
-        if value.is_empty() || value.parse::<u8>().is_ok() {
+        if value.trim().is_empty() || value.parse::<u8>().is_ok() {
             Ok(())
         } else {
             Err("Usage error: --donate-level needs a whole number from 0 to 255. See --help."
@@ -406,7 +401,7 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
     while let Some((i, arg)) = rest.next() {
         if VALUE_OPTIONS.contains(&arg.as_str()) {
             let value = rest.next().map_or("", |(_, v)| v.as_str());
-            if is_known_option(value) {
+            if value.starts_with("--") || value.split('=').next() == Some("-h") {
                 return Err(format!("Usage error: {arg} is missing its value. See --help."));
             }
             if arg == "--donate-level" {
@@ -425,14 +420,6 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
         if matches!(arg.as_str(), "--help" | "-h" | "--version") {
             continue;
         }
-        if arg.starts_with("--") {
-            let name = arg.split(|c: char| c == '=' || c.is_whitespace()).next().unwrap_or("");
-            return Err(format!(
-                "Usage error: unknown option {}. See --help.",
-                name.escape_debug()
-            ));
-        }
-        // A value may be attached to a short option, so none of it is printed.
         if arg.starts_with('-') {
             return Err(format!("Usage error: argument {i} is an unknown option. See --help."));
         }
@@ -440,7 +427,7 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
         positionals += 1;
         match positionals {
             1 | 2 => {}
-            3 if arg.is_empty() => empty_threads = true,
+            3 if arg.trim().is_empty() => empty_threads = true,
             3 => {
                 threads = Some(arg.parse().map_err(|_| {
                     "Usage error: the thread count is not a whole number. See --help.".to_string()
@@ -718,10 +705,12 @@ fn parse_tls_fingerprint_with(
 /// * `--verify-shares` -> `true`. This one is a *safety net*, so off is the
 ///   dangerous direction; a malformed value must leave the net in place.
 ///
-/// The "no value at all" case (`--flag` as the final argument, or a script
-/// writing `--flag $VAR` with `$VAR` unset) is treated the same way, and warns.
-/// Previously it was silently ignored, which was the one shape that could leave
-/// an operator believing they had changed a setting when they had not.
+/// The "no value at all" case (`--flag` as the final argument) is treated the
+/// same way, and warns. Previously it was silently ignored, which was the one
+/// shape that could leave an operator believing they had changed a setting when
+/// they had not. A script writing `--flag $VAR` with `$VAR` unset gets here only
+/// if nothing follows: `check_args` refuses the command before this runs when
+/// the next argument starts `--` or is `-h`.
 fn parse_switch(args: &[String], flag: &str, env: &str, default_on: bool, fail_safe: bool) -> bool {
     parse_switch_with(args, flag, env, std::env::var(env).ok().as_deref(), default_on, fail_safe)
 }
@@ -763,10 +752,13 @@ fn parse_switch_with(
         // An empty value is "unset" — it declines to have an opinion rather
         // than failing to parse. The path that produces one is a wrapper script
         // writing `--native-loop "$NL"` with `$NL` unset: quoted, the shell
-        // leaves an empty argument. (Unquoted, the token vanishes entirely and
-        // hits the warned bare-flag arm below.) `NATIVE_LOOP=` in mining.conf
-        // does NOT reach here — that is a Makefile variable, and
-        // the `run` target emits no flag for an unset or blank key.
+        // leaves an empty argument. Unquoted, the token vanishes entirely: at
+        // the end of the command that hits the warned bare-flag arm below;
+        // before `-h` or a `--` option `check_args` has already refused it; and
+        // before anything else, that argument is read as the value.
+        // `NATIVE_LOOP=` in mining.conf does NOT reach here — that is a
+        // Makefile variable, and the `run` target emits no flag for an unset or
+        // blank key.
         //
         // Returning `None` here is only safe because both call sites below
         // preserve any previously resolved value with `.or(value)`. Without
@@ -943,28 +935,30 @@ mod tests {
     }
 
     #[test]
-    fn a_known_option_where_a_value_belongs_is_refused() {
+    fn an_option_where_a_value_belongs_is_refused() {
         let known = VALUE_OPTIONS.into_iter().chain(["--help", "-h", "--version"]);
+        let next: Vec<String> = known
+            .flat_map(|o| [o.to_string(), format!("{o}=s3cret")])
+            .chain(["--paswd=s3cret", "--passs3cret", "--pass:s3cret", "--"].map(String::from))
+            .collect();
         for flag in VALUE_OPTIONS {
-            for next in known.clone() {
-                for next in [next.to_string(), format!("{next}=s3cret")] {
-                    assert_eq!(
-                        checked(&[flag, &next]),
-                        Err(format!("Usage error: {flag} is missing its value. See --help.")),
-                        "{flag} {next}"
-                    );
-                }
+            for next in &next {
+                assert_eq!(
+                    checked(&[flag, next]),
+                    Err(format!("Usage error: {flag} is missing its value. See --help.")),
+                    "{flag} {next}"
+                );
             }
         }
     }
 
     #[test]
-    fn a_value_that_only_resembles_an_option_is_consumed() {
+    fn a_single_dash_or_plain_value_is_consumed() {
         for flag in VALUE_OPTIONS.into_iter().filter(|f| *f != "--donate-level") {
-            for value in ["--passw", "--passw=1", "-pass", "pass", "-x=--pass"] {
+            for value in ["-pass", "-passw=1", "-help", "pass", "p--pass", "-x=--pass"] {
                 assert_eq!(checked(&[flag, value]), Ok(None), "{flag} {value}");
             }
-            // The `=` form carries its value, so nothing after it is swallowed.
+            // The `=` form carries its value, whatever it starts with.
             assert_eq!(checked(&[&format!("{flag}=--pass")]), Ok(None), "{flag}=");
         }
     }
@@ -976,14 +970,16 @@ mod tests {
         assert_eq!(checked(&["4", "--pass", "p"]), Ok(Some(4)));
         assert_eq!(checked(&["--pass", "p", "4"]), Ok(Some(4)));
         assert_eq!(checked(&["--pass=p", "4"]), Ok(Some(4)));
-        assert_eq!(checked(&[""]), Ok(None));
+        for empty in ["", " ", "\t "] {
+            assert_eq!(checked(&[empty]), Ok(None), "{empty:?}");
+        }
     }
 
     #[test]
     fn a_bad_thread_count_or_extra_positional_is_refused_without_being_echoed() {
         for extra in [
             &["s3cret"][..],
-            &[" "],
+            &[" s3cret"],
             &["--pass", "p", "s3cret"],
             &["4", "s3cret"],
             &["", "4"],
@@ -994,23 +990,24 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_option_is_named_without_its_value() {
-        for (arg, shown) in [
-            ("--paswd", "--paswd"),
-            ("--paswd=s3cret", "--paswd"),
-            ("--pass s3cret", "--pass"),
-            ("--help=s3cret", "--help"),
-            ("--version=s3cret", "--version"),
-            ("--a\u{1b}b", "--a\\u{1b}b"),
+    fn an_unknown_option_is_reported_by_position_only() {
+        for arg in [
+            "--paswd",
+            "--paswd=s3cret",
+            "--passs3cret",
+            "--pass:s3cret",
+            "--pass s3cret",
+            "--help=s3cret",
+            "--version=s3cret",
+            "--",
+            "-ps3cret",
+            "-p=s3cret",
+            "-s3cret",
+            "-",
         ] {
-            let e = checked(&[arg]).expect_err(arg);
-            assert!(e.contains(&format!("unknown option {shown}.")), "{arg:?}: {e}");
-            assert!(!e.contains("s3cret"), "{arg:?}: {e}");
-        }
-        for arg in ["-ps3cret", "-p=s3cret", "-s3cret", "-"] {
-            let e = checked(&[arg]).expect_err(arg);
             assert_eq!(
-                e, "Usage error: argument 3 is an unknown option. See --help.",
+                checked(&[arg]),
+                Err("Usage error: argument 3 is an unknown option. See --help.".to_string()),
                 "{arg:?}"
             );
         }
@@ -1018,7 +1015,7 @@ mod tests {
 
     #[test]
     fn a_donate_level_that_is_not_a_u8_is_refused_without_being_echoed() {
-        for value in ["abc7", "256", "-1", "5%", " "] {
+        for value in ["abc7", "256", "-1", "5%", " 5"] {
             for extra in [
                 vec!["--donate-level".to_string(), value.to_string()],
                 vec![format!("--donate-level={value}")],
@@ -1026,12 +1023,13 @@ mod tests {
                 let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
                 let e = checked(&extra).expect_err(&format!("{extra:?}"));
                 assert!(e.contains("--donate-level"), "{e}");
-                assert!(value == " " || !e.contains(value), "{e}");
+                assert!(!e.contains(value), "{e}");
             }
         }
         // A good later occurrence does not excuse a bad earlier one.
         assert!(checked(&["--donate-level", "x", "--donate-level", "5"]).is_err());
-        for value in ["0", "1", "100", "255"] {
+        for value in ["0", "1", "100", "255", "", " ", "\t"] {
+            assert_eq!(checked(&[&format!("--donate-level={value}")]), Ok(None), "{value:?}");
             assert_eq!(checked(&["--donate-level", value]), Ok(None), "{value}");
         }
     }

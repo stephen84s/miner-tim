@@ -60,8 +60,12 @@ const POOL: &str = "127.0.0.1:1";
 #[test]
 fn a_bad_argument_exits_2_with_one_line_that_echoes_no_value() {
     for (extra, named) in [
-        (&["--paswd=s3cret"][..], "--paswd"),
-        (&["--paswd", "s3cret"], "--paswd"),
+        (&["--paswd=s3cret"][..], "argument 3"),
+        (&["--paswd", "s3cret"], "argument 3"),
+        (&["--passs3cret"], "argument 3"),
+        (&["--pass:s3cret"], "argument 3"),
+        (&["--native-loop", "--paswd=s3cret"], "--native-loop is missing"),
+        (&["--tls-fingerprint", "--passs3cret"], "--tls-fingerprint is missing"),
         (&["-ps3cret"], "argument 3"),
         (&["4", "s3cret"], "too many"),
         (&["", "s3cret"], "too many"),
@@ -117,10 +121,10 @@ fn accepted_arguments_reach_the_connection_and_log_the_version() {
             &tls_pool, "wallet", "2", "--donate-level", "5", "--native-loop", "off",
             "--verify-shares", "on", "--tls-fingerprint", &pin, "--rig-id", "-my rig",
         ],
-        // Starts with '-' but is no option, so it is the password.
+        // One dash and no option, so it is the password.
         vec![POOL, "wallet", "--pass", "-x"],
         // Trailing bare flags and empty values are tolerated.
-        vec![POOL, "wallet", "--native-loop", "", "--pass"],
+        vec![POOL, "wallet", " ", "--donate-level", " ", "--native-loop", "", "--pass"],
     ] {
         let (code, output) = run(&args);
         assert_eq!(code, Some(1), "{args:?}: {output}");
@@ -144,8 +148,10 @@ fn a_thread_count_after_an_option_is_used() {
 
 #[test]
 fn an_empty_thread_count_warns_and_uses_the_default() {
-    let (code, output) = run(&[POOL, "wallet", ""]);
-    assert_eq!(code, Some(1), "{output}");
-    assert!(output.contains("the thread count is empty"), "{output}");
-    assert!(!output.contains("Usage error"), "{output}");
+    for empty in ["", " "] {
+        let (code, output) = run(&[POOL, "wallet", empty]);
+        assert_eq!(code, Some(1), "{empty:?}: {output}");
+        assert!(output.contains("the thread count is empty"), "{empty:?}: {output}");
+        assert!(!output.contains("Usage error"), "{empty:?}: {output}");
+    }
 }

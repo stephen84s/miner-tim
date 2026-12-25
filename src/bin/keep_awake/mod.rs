@@ -28,7 +28,12 @@ pub fn enable() -> Option<Child> {
         log::warn!("Keep-awake is unsupported on this platform; the system may still sleep.");
         return None;
     }
-    match start(CAFFEINATE, std::process::id(), GRACE) {
+    acquire(CAFFEINATE)
+}
+
+/// Run `program` for this process and report the outcome.
+fn acquire(program: &str) -> Option<Child> {
+    match start(program, std::process::id(), GRACE) {
         Ok(child) => {
             log::info!(
                 "Keep-awake is on: idle system sleep is held off while the miner runs. \
@@ -111,6 +116,34 @@ mod tests {
         }
     }
 
+    /// Records what the current thread logs; other tests run in parallel.
+    struct Capture;
+
+    thread_local! {
+        static LOGGED: std::cell::RefCell<Vec<(log::Level, String)>> = Default::default();
+    }
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            LOGGED.with_borrow_mut(|l| l.push((record.level(), record.args().to_string())));
+        }
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn a_failure_to_acquire_warns_once_and_carries_on() {
+        log::set_logger(&Capture).expect("no other test installs a logger");
+        log::set_max_level(log::LevelFilter::Trace);
+        assert!(acquire("/usr/bin/false").is_none());
+        let logged = LOGGED.take();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert_eq!(logged[0].0, log::Level::Warn, "{logged:?}");
+        assert!(logged[0].1.starts_with("Keep-awake failed"), "{logged:?}");
+    }
+
     #[cfg(target_os = "macos")]
     mod macos {
         use super::*;
@@ -140,6 +173,11 @@ mod tests {
                 .collect()
         }
 
+        fn on_ac_power() -> bool {
+            let out = Command::new("/usr/bin/pmset").args(["-g", "batt"]).output().expect("pmset");
+            String::from_utf8_lossy(&out.stdout).contains("'AC Power'")
+        }
+
         #[test]
         fn the_child_holds_an_idle_sleep_assertion_and_not_a_display_one() {
             let child = Reap(start(CAFFEINATE, std::process::id(), GRACE).expect("start"));
@@ -153,6 +191,10 @@ mod tests {
                 held = held_by(pid);
             }
             assert!(held.iter().any(|l| l.contains("PreventUserIdleSystemSleep")), "{held:?}");
+            // `-s` is documented as valid on AC power only.
+            if on_ac_power() {
+                assert!(held.iter().any(|l| l.contains(" PreventSystemSleep ")), "{held:?}");
+            }
             assert!(!held.iter().any(|l| l.contains("DisplaySleep")), "{held:?}");
         }
 

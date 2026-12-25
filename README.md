@@ -335,6 +335,7 @@ seconds to stay connected.
 ```
 src/
 ├── bin/minertim.rs      Command line, startup, statistics
+├── bin/keep_awake/      The --keep-awake option
 ├── miner.rs             Worker threads, hashrate, share submission and checking
 ├── pool_connection.rs   Stratum protocol, TCP/TLS
 ├── hex.rs               Hex encoding helpers

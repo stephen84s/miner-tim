@@ -9806,7 +9806,7 @@ an option was not read.
 text is printed, as before), these exit 2 with a one-line message: an unknown
 option, named by position only, a fourth positional, a non-empty thread count or `--donate-level` value that does
 not parse, and a value option followed by a known option (for `--pass` and
-`--rig-id`) or by anything starting `--` (for the others). An exact `-h` or
+`--rig-id`) or by anything starting `--` or `-h=` (for the others). An exact `-h` or
 `--help` anywhere still prints the usage instead. The third
 positional is the thread count wherever it appears. `--version` prints the
 version and exits 0, and the startup log shows it. The new messages do not echo
@@ -9822,7 +9822,7 @@ that test returns early on a single-core machine. `mutants.sh` cannot reach
 `src/bin/`.
 
 **Not established:** the older switch warning and `--tls-fingerprint` error
-still print whatever unrecognised value they are given (for example
+still print an unrecognised value that is not refused first (for example
 `--native-loop s3cret`), as before this change. A mistyped option after
 `--pass` or `--rig-id` is taken as the value.
 
@@ -9842,3 +9842,7 @@ was stated beforehand. Found: the round 1 fix broke `make run` for a `RIG_ID`
 beginning `--` (fixed in code), the task file and "Not established" paragraph
 misstated what is refused and echoed, and two nits. False positives: none.
 Ledger: `git show b33b655:REVIEW_CLI-01b.md`.
+
+**Review (Sonnet, pr-reviewer, round 3, last fix only): no blocker, major or
+minor.** No expectation was stated beforehand. Found four wording nits, folded
+in. False positives: none. Ledger: `git show 2bfe93d:REVIEW_CLI-01c.md`.

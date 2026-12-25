@@ -720,8 +720,8 @@ fn parse_tls_fingerprint_with(
 /// same way, and warns. Previously it was silently ignored, which was the one
 /// shape that could leave an operator believing they had changed a setting when
 /// they had not. A script writing `--flag $VAR` with `$VAR` unset gets here only
-/// if nothing follows: `check_args` refuses the command before this runs when
-/// the next argument starts `--` or is `-h`.
+/// if nothing follows: when the next argument starts `--` or is `-h=...`,
+/// `check_args` refuses the command, and an exact `-h` or `--help` prints usage.
 fn parse_switch(args: &[String], flag: &str, env: &str, default_on: bool, fail_safe: bool) -> bool {
     parse_switch_with(args, flag, env, std::env::var(env).ok().as_deref(), default_on, fail_safe)
 }
@@ -765,7 +765,7 @@ fn parse_switch_with(
         // writing `--native-loop "$NL"` with `$NL` unset: quoted, the shell
         // leaves an empty argument. Unquoted, the token vanishes entirely: at
         // the end of the command that hits the warned bare-flag arm below;
-        // before `-h` or a `--` option `check_args` has already refused it; and
+        // before a `--` option or `-h` the command has already stopped; and
         // before anything else, that argument is read as the value.
         // `NATIVE_LOOP=` in mining.conf does NOT reach here — that is a
         // Makefile variable, and the `run` target emits no flag for an unset or

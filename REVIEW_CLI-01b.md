@@ -9,7 +9,7 @@ Reviewer tier: Sonnet (claude-sonnet-5-6). Head reviewed: `363b8f6`. Base:
 
 No blocker or major. `4b05f73` fixes the round 1 findings, with one new refusal
 that breaks a `make run` command (finding 1). Fix 1 and the false statements
-(2, 3) before merge. The rest are nits. Not mergeable yet in any case: three CI
+(2, 3) before merge. The rest are nits. Not mergeable yet in any case: two CI
 jobs were pending at the last check.
 
 ## Findings
@@ -75,7 +75,7 @@ connection then failed with the sandbox's `Operation not permitted`.
 
 - Lib tests (276/4) not rerun: they need localhost bind, and no library source
   changes in this PR.
-- CI `test`, `jit-macos`, `jit-linux-arm` pending; `lint`, `audit` and mutation
+- CI `jit-macos`, `jit-linux-arm` pending; `test`, `lint`, `audit` and mutation
   passed.
 - `git fetch` failed in the sandbox; `main` was checked through the GitHub API.
 - No `src/randomx/jit/`, `vm.rs`, bench or CI files in the diff.

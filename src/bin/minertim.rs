@@ -7,6 +7,8 @@ use minertim::donate;
 use minertim::pool_connection::{parse_cert_fingerprints, CertPins, WorkerIdentity};
 use minertim::miner::Miner;
 
+mod keep_awake;
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .format_timestamp_secs()
@@ -27,7 +29,7 @@ fn main() {
         eprintln!("Usage: {} <pool:port|stratum+tcp://pool:port|stratum+ssl://pool:port> <wallet> [threads] [--donate-level N] [--native-loop on|off]", args[0]);
         eprintln!("       {:width$}  [--verify-shares on|off] [--tls-fingerprint <sha256-hex>[,<sha256-hex>...]]", "", width = args[0].len());
         eprintln!("       {:width$}  [--pass <s>] [--rig-id <s>] [--backup-pool <addr>]...", "", width = args[0].len());
-        eprintln!("       {:width$}  [--version]", "", width = args[0].len());
+        eprintln!("       {:width$}  [--keep-awake] [--version]", "", width = args[0].len());
         eprintln!();
         eprintln!("Examples:");
         eprintln!("  {} monerohash.com:9999 4...address 4", args[0]);
@@ -54,6 +56,10 @@ fn main() {
         eprintln!("  --rig-id <s>      Rig identifier sent at login (default: not sent).");
         eprintln!("                    Also MINERTIM_RIG_ID. Neither is sent during donation time.");
         eprintln!("                    An empty value is ignored with a warning.");
+        eprintln!("  --keep-awake      Stop an idle Mac from sleeping while the miner runs (default:");
+        eprintln!("                    off; takes no value). The display may still sleep. Closing");
+        eprintln!("                    the lid and running on battery are not covered. macOS only.");
+        eprintln!("                    Also MINERTIM_KEEP_AWAKE=on|off.");
         eprintln!("  --version         Print the version and exit.");
         eprintln!("  --backup-pool <addr>  Pool to fail over to, written like <pool:port>. Repeat it");
         eprintln!("                    for several, in order. After 3 failed reconnects in a row");
@@ -198,6 +204,8 @@ fn main() {
         // incident should not discover it months later in a config file.
         log::warn!("{}", native_loop_disabled_warning_for_target());
     }
+    // Before `initialize`, so that the dataset build is covered too.
+    let _keep_awake = keep_awake::requested(&args).then(keep_awake::enable);
 
     log::info!(
         "Donation: donate-level {}% of mining time, split 50/50 between the MinerTim \
@@ -418,6 +426,9 @@ const VALUE_OPTIONS: [&str; 7] = [
     "--backup-pool",
 ];
 
+/// The options that stand alone.
+const FLAG_OPTIONS: [&str; 4] = ["--help", "-h", "--version", keep_awake::FLAG];
+
 /// Whether `--version` appears other than as another option's value.
 fn version_requested(args: &[String]) -> bool {
     let mut rest = args.iter().skip(1);
@@ -463,8 +474,7 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
             // `make run` passes `--rig-id <value>` whatever it starts with, so
             // those two refuse only an option the miner knows.
             let missing = if arg == "--pass" || arg == "--rig-id" {
-                VALUE_OPTIONS.contains(&name)
-                    || matches!(name, "--help" | "-h" | "--version")
+                VALUE_OPTIONS.contains(&name) || FLAG_OPTIONS.contains(&name)
             } else {
                 value.starts_with("--") || name == "-h"
             };
@@ -484,7 +494,7 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
             }
             continue;
         }
-        if matches!(arg.as_str(), "--help" | "-h" | "--version") {
+        if FLAG_OPTIONS.contains(&arg.as_str()) {
             continue;
         }
         if arg.starts_with('-') {
@@ -1083,7 +1093,8 @@ mod tests {
             assert_eq!(checked(&[flag, ""]), Ok(None), "{flag} empty");
             assert_eq!(checked(&[&format!("{flag}=")]), Ok(None), "{flag}= empty");
         }
-        assert_eq!(checked(&["--help", "-h", "--version"]), Ok(None));
+        assert_eq!(checked(&["--help", "-h", "--version", "--keep-awake"]), Ok(None));
+        assert_eq!(checked(&["--keep-awake", "4"]), Ok(Some(4)));
     }
 
     #[test]
@@ -1096,7 +1107,7 @@ mod tests {
 
     #[test]
     fn an_option_where_a_value_belongs_is_refused() {
-        let known = VALUE_OPTIONS.into_iter().chain(["--help", "-h", "--version"]);
+        let known = VALUE_OPTIONS.into_iter().chain(["--help", "-h", "--version", "--keep-awake"]);
         let next: Vec<String> = known
             .flat_map(|o| [o.to_string(), format!("{o}=s3cret")])
             .collect();

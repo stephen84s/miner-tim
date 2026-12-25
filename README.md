@@ -205,6 +205,21 @@ are actually running, not just what you asked for.
 If you set either to something the miner does not understand, it says so at
 startup and picks the safe option rather than guessing.
 
+### Keeping the Mac awake
+
+A Mac that sleeps stops mining. Start with `--keep-awake`, or set
+`MINERTIM_KEEP_AWAKE=on`, to stop it from sleeping on idle while the miner runs.
+It is off by default:
+
+```bash
+MINERTIM_KEEP_AWAKE=on make run
+```
+
+It runs macOS's own `caffeinate`, which lets go when the miner exits, even if it
+is killed. The display may still sleep. It does not cover closing the lid, and
+do not rely on it while running on battery. You can check it with
+`pmset -g assertions`.
+
 ## Commands
 
 | Command | What it does |

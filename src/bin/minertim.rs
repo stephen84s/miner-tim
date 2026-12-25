@@ -393,6 +393,8 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
     };
 
     let mut threads = None;
+    // Warned about only on success, so that a refusal stays one line.
+    let mut empty_threads = false;
     let mut positionals = 0;
     let mut rest = args.iter().enumerate().skip(1);
     while let Some((i, arg)) = rest.next() {
@@ -429,9 +431,7 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
         positionals += 1;
         match positionals {
             1 | 2 => {}
-            3 if arg.is_empty() => eprintln!(
-                "warning: the thread count is empty - ignoring it; the default applies."
-            ),
+            3 if arg.is_empty() => empty_threads = true,
             3 => {
                 threads = Some(arg.parse().map_err(|_| {
                     "Usage error: the thread count is not a whole number. See --help.".to_string()
@@ -443,6 +443,9 @@ fn check_args(args: &[String]) -> Result<Option<u32>, String> {
                     .to_string());
             }
         }
+    }
+    if empty_threads {
+        eprintln!("warning: the thread count is empty - ignoring it; the default applies.");
     }
     Ok(threads)
 }

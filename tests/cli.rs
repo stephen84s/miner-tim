@@ -64,6 +64,7 @@ fn a_bad_argument_exits_2_with_one_line_that_echoes_no_value() {
         (&["--paswd", "s3cret"], "--paswd"),
         (&["-ps3cret"], "argument 3"),
         (&["4", "s3cret"], "too many"),
+        (&["", "s3cret"], "too many"),
         (&["--pass", "p", "s3cret"], "thread count"),
         (&["--donate-level", "s3cret"], "--donate-level"),
         (&["--donate-level=s3cret"], "--donate-level"),
@@ -131,4 +132,12 @@ fn a_thread_count_after_an_option_is_used() {
     }
     let (_, output) = run(&[POOL, "wallet", "--pass", "p", "100000"]);
     assert!(output.contains("leaves none for the pool receiver"), "{output}");
+}
+
+#[test]
+fn an_empty_thread_count_warns_and_uses_the_default() {
+    let (code, output) = run(&[POOL, "wallet", ""]);
+    assert_eq!(code, Some(1), "{output}");
+    assert!(output.contains("the thread count is empty"), "{output}");
+    assert!(!output.contains("Usage error"), "{output}");
 }

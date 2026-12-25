@@ -9770,12 +9770,19 @@ agent existed, and `CLAUDE.md` says to write one when none fits.
 
 **Behaviour:** none in the miner. The agent (Sonnet) proposes user stories with
 acceptance criteria and priority; it does not file issues, decide scope or edit
-files. It has `Bash`, so the last two limits are instructions, not enforcement.
+files. It has `Bash`, so all three limits are instructions, not enforcement.
 
 **Review (Sonnet, pr-reviewer, round 1): no blocker or major.** Expectation
 stated beforehand: nits at most. Found: the agent file required stories to be
-testable in macOS CI, which cannot run the full suite (M1, above expectation),
+testable in CI as well as on macOS, but the full suite runs only on x86_64 Linux
+and the macOS job runs only the JIT gate (M1, above expectation),
 and three nits (N1 to N3), all addressed. False positives: none. Ledger:
-`git show 9dae571:REVIEW_PROC-12.md`.
+`git show 9dae571:REVIEW_PROC-12.md`. Missed: nothing known (round 2 found a
+defect in the fix, not in what round 1 read).
+
+**Review (Sonnet, pr-reviewer, round 2): no blocker or major.** Found: the N3
+fix named the wrong two limits (R1), and two nits in the round 1 paragraph (R2,
+R3), all addressed. False positives: none. Ledger:
+`git show 3319b8b:REVIEW_PROC-12b.md`.
 
 **Verification:** documentation only; no build or test was run.

@@ -20,17 +20,20 @@ supportxmr refuses the login whatever the pins (#77 fix 399ac87 is not in
 v0.1.3), and it accepts only one fingerprint, not the comma list "below" shows.
 README lines 75-81 mention the login refusal ("earlier builds"), but a release
 user cannot tell from `--help` whether theirs is one. Suggest one sentence:
-v0.1.3 cannot log in to supportxmr, use another pool. Resolves itself at the
+"The published v0.1.3 release cannot log in to supportxmr; use another pool."
+(HEAD also says 0.1.3, so "published" matters.) The refusal is from the
+v0.1.3 source plus the README's own statement; not tried against the pool. Resolves itself at the
 next release; AUDIT already says the text is newer than v0.1.3.
 
 **nit-1:** `mining.conf.example` ships in the tarball and its header still says
 "Copy to mining.conf and fill in your values" with no "source builds only".
 The README says it; the file that started the confusion does not.
 
-**nit-2:** "If macOS refuses to run it": with a synthetic quarantine attribute,
-`./minertim --help` did not return an error, it hung for over 3 minutes until
-killed (inferred: Gatekeeper holding it behind a dialog; I did not see one).
-"refuses to run it, or seems to hang" would cover the terminal case.
+**nit-2 (optional wording):** "If macOS refuses to run it": with a synthetic
+quarantine attribute, **inside the sandbox** (Launch Services off),
+`./minertim --help` hung over 3 minutes until killed, with no error. The same
+build without the attribute ran. What a normal Terminal user sees (hang, dialog,
+refusal) is not established. "refuses to run it, or seems to hang" is safe.
 
 ## Verified
 
@@ -41,7 +44,8 @@ killed (inferred: Gatekeeper holding it behind a dialog; I did not see one).
 - Published v0.1.3 assets: `shasum -c` OK, one folder with binary, README,
   LICENSE, example. The published binary was not run.
 - `tar` carries `com.apple.quarantine` from archive to binary; the documented
-  `xattr -d` removes it and the binary then runs.
+  `xattr -d` removes it and the binary then runs. Control: without the
+  attribute on the archive, the binary gets none.
 - THREADS comments match `recommended_thread_count` (cores - 1, min 1).
 - Makefile: diff is one comment; `make -n run WALLET=x` identical to main's.
 - AUDIT DOCS-01 entry matches the diff. Its "Gatekeeper advice not established"
@@ -50,8 +54,7 @@ killed (inferred: Gatekeeper holding it behind a dialog; I did not see one).
 ## Not verified
 
 A browser download, the Gatekeeper dialog, any real pool, `codesign`.
-At the time of reading: lint, audit, mutation passed; test and both jit jobs
-pending.
+Last read of checks: lint, audit, test, mutation passed; both jit jobs pending.
 
 ## Verdict
 

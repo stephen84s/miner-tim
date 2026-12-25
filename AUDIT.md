@@ -9977,3 +9977,10 @@ directory: `shasum -c` passed, the archive unpacked to one folder and
 **Not established:** the steps against the published v0.1.3 release, which is
 older than this text; the Gatekeeper advice (no browser download was made); any
 real pool. The quick start's default-pool problem (#102) is unchanged.
+
+**Review (Sonnet, ci-reviewer, round 1): mergeable, no blocker or major.**
+Expectation stated beforehand: nits only. Found: the published v0.1.3 cannot log
+in to supportxmr even with pins (minor, not predicted), and two nits (the example
+config's header; a quarantined binary may hang rather than be refused). All
+addressed in wording. False positives: none. Ledger:
+`git show b35039b:REVIEW_DOCS-01.md`.

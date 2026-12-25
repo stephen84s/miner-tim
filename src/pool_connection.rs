@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -61,6 +61,12 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
 const POOL_SILENCE_TIMEOUT: Duration = Duration::from_secs(3 * KEEPALIVE_INTERVAL.as_secs());
 /// Delay between reconnection attempts.
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
+
+/// Upper bound on one TCP connect attempt, so a blackholed address does not
+/// hold a pool for the OS default (75 s on macOS). It applies per resolved
+/// address, so a pool with N addresses can take N times this. DNS resolution
+/// itself is not bounded.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Consecutive failed connect+login attempts in `reconnect()` on one pool
 /// before moving to the next one (#72). Only matters with backup pools.
 const FAILOVER_AFTER: u32 = 3;
@@ -529,6 +535,9 @@ pub struct PoolConnection {
     failed_attempts: AtomicU32,
     /// `RECONNECT_DELAY` in milliseconds; tests shorten it.
     reconnect_delay_ms: AtomicU64,
+    /// Per-address TCP connect bound, [`CONNECT_TIMEOUT`] outside tests,
+    /// which shorten it the way they shorten `reconnect_delay_ms`.
+    connect_timeout_ms: AtomicU64,
     /// The wallet currently logged in with — may be the user's or, during a
     /// donation slice, the author's or XMRig's address.
     wallet: Mutex<String>,
@@ -661,6 +670,7 @@ impl PoolConnection {
             pool_index: AtomicUsize::new(0),
             failed_attempts: AtomicU32::new(0),
             reconnect_delay_ms: AtomicU64::new(RECONNECT_DELAY.as_millis() as u64),
+            connect_timeout_ms: AtomicU64::new(CONNECT_TIMEOUT.as_millis() as u64),
             wallet: Mutex::new(String::new()),
             user_wallet: Mutex::new(String::new()),
             identity: WorkerIdentity::default(),
@@ -804,7 +814,8 @@ impl PoolConnection {
         let (endpoint, tls) = self.check_pool(address)?;
         let guessed = !address.contains("://");
 
-        let tcp_stream = TcpStream::connect(endpoint.as_str())
+        let timeout = Duration::from_millis(self.connect_timeout_ms.load(Ordering::Relaxed));
+        let tcp_stream = connect_any(endpoint.as_str(), timeout, TcpStream::connect_timeout)
             .map_err(|e| format!("TCP connect failed: {}", e))?;
 
         tcp_stream
@@ -1912,6 +1923,24 @@ fn take_complete_lines(pending: &mut Vec<u8>) -> Result<Vec<String>, usize> {
         return Err(pending.len());
     }
     Ok(lines)
+}
+
+/// Try `connect` on each address `addrs` resolves to, in order, each attempt
+/// bounded by `timeout`. Returns the first success, otherwise the last error.
+/// The connect function is a parameter so tests can observe the attempts.
+fn connect_any<A: ToSocketAddrs, T>(
+    addrs: A,
+    timeout: Duration,
+    mut connect: impl FnMut(&SocketAddr, Duration) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut last_error = std::io::Error::new(ErrorKind::InvalidInput, "no addresses to connect to");
+    for addr in addrs.to_socket_addrs()? {
+        match connect(&addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last_error = e,
+        }
+    }
+    Err(last_error)
 }
 
 /// Highest Monero block major version this miner knows how to hash as rx/0
@@ -3236,6 +3265,76 @@ mod tls_tests {
             matches!(&*conn.stream.lock(), Some(PoolStream::Tls(_))),
             "stratum+ssl:// must force TLS on a port the heuristic would call plaintext"
         );
+    }
+
+    fn test_addr(port: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    #[test]
+    fn connect_tries_every_address_in_order_and_returns_the_last_error() {
+        let addrs = [test_addr(1001), test_addr(1002), test_addr(1003)];
+        let mut tried = Vec::new();
+        let result: std::io::Result<()> = connect_any(&addrs[..], CONNECT_TIMEOUT, |addr, _| {
+            tried.push(*addr);
+            Err(std::io::Error::other(format!("refused {}", addr.port())))
+        });
+        assert_eq!(tried, addrs);
+        assert_eq!(result.unwrap_err().to_string(), "refused 1003");
+    }
+
+    #[test]
+    fn connect_stops_at_the_first_address_that_succeeds() {
+        let addrs = [test_addr(1001), test_addr(1002), test_addr(1003)];
+        let mut tried = Vec::new();
+        let result = connect_any(&addrs[..], CONNECT_TIMEOUT, |addr, _| {
+            tried.push(*addr);
+            if addr.port() == 1001 {
+                Err(std::io::Error::other("refused"))
+            } else {
+                Ok(addr.port())
+            }
+        });
+        assert_eq!(result.unwrap(), 1002);
+        assert_eq!(tried, addrs[..2]);
+    }
+
+    #[test]
+    fn connect_passes_its_timeout_to_every_attempt() {
+        let addrs = [test_addr(1001), test_addr(1002)];
+        let mut timeouts = Vec::new();
+        let _: std::io::Result<()> =
+            connect_any(&addrs[..], Duration::from_millis(1234), |_, timeout| {
+                timeouts.push(timeout);
+                Err(std::io::Error::other("refused"))
+            });
+        assert_eq!(timeouts, [Duration::from_millis(1234); 2]);
+    }
+
+    #[test]
+    fn a_new_connection_bounds_each_connect_attempt_to_ten_seconds() {
+        let conn = PoolConnection::new(crate::donate::DEFAULT_DONATE_LEVEL);
+        assert_eq!(conn.connect_timeout_ms.load(Ordering::SeqCst), 10_000);
+    }
+
+    #[test]
+    fn connect_with_no_addresses_is_an_error() {
+        let addrs: [SocketAddr; 0] = [];
+        let result: std::io::Result<()> =
+            connect_any(&addrs[..], CONNECT_TIMEOUT, |addr, _| panic!("nothing to try, got {addr}"));
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn connect_falls_through_a_closed_port_to_a_live_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let open = listener.local_addr().unwrap();
+        // Port 1 has no listener; a bound-then-dropped port could be reused
+        // by a test running in parallel.
+        let addrs = [test_addr(1), open];
+        let stream = connect_any(&addrs[..], CONNECT_TIMEOUT, TcpStream::connect_timeout)
+            .expect("the second address is listening");
+        assert_eq!(stream.peer_addr().unwrap(), open);
     }
 
     #[test]
@@ -5687,6 +5786,62 @@ mod tls_tests {
         assert!(rx.try_recv().is_err(), "nothing past the pool that accepted");
         assert_eq!(conn.current_pool(), b);
         assert_eq!(conn.get_work().expect("b's job").job_id, "b-job");
+    }
+
+    /// A loopback address where a connect hangs: a listener that never accepts,
+    /// with its accept queue full, so the kernel drops further SYNs. The
+    /// returned sockets must be kept alive to keep it that way. Panics unless a
+    /// probe really does time out, so a test using it cannot pass vacuously.
+    #[cfg(unix)]
+    fn hanging_listener() -> (std::net::TcpListener, Vec<TcpStream>) {
+        use std::os::fd::AsRawFd as _;
+        unsafe extern "C" {
+            fn listen(socket: i32, backlog: i32) -> i32;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        // std's backlog can be thousands (more than the fd limit); shrink it
+        // so that a couple of connects fill the queue.
+        // SAFETY: the fd is a listening socket owned by `listener`.
+        assert_eq!(unsafe { listen(listener.as_raw_fd(), 1) }, 0, "shrink the backlog");
+
+        let mut queued = Vec::new();
+        while let Ok(sock) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+            queued.push(sock);
+            assert!(queued.len() < 16, "the accept queue never filled");
+        }
+        let probe = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
+        assert_eq!(
+            probe.map(drop).map_err(|e| e.kind()),
+            Err(ErrorKind::TimedOut),
+            "a connect to the full queue must hang"
+        );
+        (listener, queued)
+    }
+
+    /// Through the real `connect()`: a primary that never answers the SYN is
+    /// given up after the configured bound. An unbounded connect fails only
+    /// when the OS gives up (about 7.8 s here on macOS, longer on Linux),
+    /// which is past the limit below.
+    #[cfg(unix)]
+    #[test]
+    fn startup_gives_up_on_a_hanging_pool_and_reaches_the_backup() {
+        let (hanging, _queued) = hanging_listener();
+        let a = hanging.local_addr().unwrap().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let b = scripted_pool("b", &[Reply::Ok(None)], tx);
+        let conn = Arc::new(failover_conn(vec![a, b.clone()]));
+        conn.connect_timeout_ms.store(1_000, Ordering::SeqCst);
+
+        let worker = conn.clone();
+        let started = Instant::now();
+        run_within(Duration::from_secs(4), move || {
+            worker.connect_first("4user").expect("the backup accepts the login");
+        });
+
+        assert!(started.elapsed() >= Duration::from_secs(1), "the primary did not hang");
+        assert_eq!(contacted(&rx, 1), ["b"]);
+        assert_eq!(conn.current_pool(), b);
     }
 
     #[test]

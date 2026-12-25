@@ -80,3 +80,4 @@ Newest last.
 - **[PERF-04](PERF-04.md)** — The native loop reads the dataset with LDNP and PLDL1STRM, now the default (#70). *(Completed)*
 - **[PROC-12](PROC-12.md)** — Add a product-manager agent. *(Completed)*
 - **[CLI-01](CLI-01.md)** — Reject mistyped options and values, and add --version (#103). *(Completed)*
+- **[NET-19](NET-19.md)** — Bound each pool TCP connect attempt to 10 s (#105). *(Completed)*

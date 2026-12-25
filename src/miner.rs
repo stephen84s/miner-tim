@@ -5,7 +5,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::hex::hex_encode;
-use crate::pool_connection::{target_to_difficulty, Job, PoolConnection, WorkerIdentity};
+use crate::pool_connection::{
+    target_to_difficulty, Job, PoolConnection, PoolStatus, WorkerIdentity,
+    MIN_BLOB_LEN,
+};
 use crate::randomx::dataset::RandomXDataset;
 use crate::randomx::vm::RandomXVm;
 
@@ -48,6 +51,95 @@ struct MiningStats {
 }
 
 // ============================================================================
+// What the miner is doing, for the stats line
+// ============================================================================
+
+/// What the miner is doing right now. For display only (#106).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinerState {
+    /// Every worker thread has ended. Only a restart helps.
+    WorkersStopped,
+    /// No logged-in pool session.
+    Reconnecting,
+    /// The pool's current job is for an algorithm this miner cannot mine.
+    JobRefused,
+    /// A worker is generating the dataset; the others wait for it.
+    BuildingDataset,
+    /// Logged in, but the pool has sent no job.
+    WaitingForJob,
+    /// The workers skip the current job because its blob is too short.
+    JobTooShort,
+    Mining,
+}
+
+impl MinerState {
+    /// When several apply, the earlier variant wins.
+    fn derive(workers_stopped: bool, pool: PoolStatus, building_dataset: bool) -> Self {
+        if workers_stopped {
+            Self::WorkersStopped
+        } else if !pool.logged_in {
+            Self::Reconnecting
+        } else if pool.job_refused {
+            Self::JobRefused
+        } else if building_dataset {
+            Self::BuildingDataset
+        } else if !pool.has_job {
+            Self::WaitingForJob
+        } else if pool.job_too_short {
+            Self::JobTooShort
+        } else {
+            Self::Mining
+        }
+    }
+
+    /// The start of the stats line: empty while mining.
+    pub fn line_prefix(self) -> &'static str {
+        match self {
+            Self::WorkersStopped => "NOT MINING: all worker threads have stopped, restart | ",
+            Self::Reconnecting => "NOT MINING: reconnecting to the pool | ",
+            Self::JobRefused => "NOT MINING: pool job refused, not rx/0 | ",
+            Self::BuildingDataset => "NOT MINING: building the dataset | ",
+            Self::WaitingForJob => "NOT MINING: waiting for a job from the pool | ",
+            Self::JobTooShort => "NOT MINING: malformed pool job, blob too short | ",
+            Self::Mining => "",
+        }
+    }
+}
+
+/// Holds the "building dataset" flag up; dropping it, including on a panic,
+/// takes it down.
+struct BuildingFlag<'a>(&'a AtomicBool);
+
+impl<'a> BuildingFlag<'a> {
+    fn raise(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for BuildingFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Run `build` with `flag` raised.
+///
+/// Meant to be the `build` of `get_or_generate_dataset`, which runs it under
+/// the cache mutex: builds are serialised, so a finishing build cannot take
+/// down the flag of the next one.
+fn build_flagged<T>(flag: &AtomicBool, seed_hash: &[u8], build: impl FnOnce(&[u8]) -> T) -> T {
+    let _building = BuildingFlag::raise(flag);
+    build(seed_hash)
+}
+
+/// A pool address without anything before an `@`. Such an address cannot
+/// connect, but it is accepted as an argument and may hold credentials.
+fn without_userinfo(address: &str) -> &str {
+    address.rsplit_once('@').map_or(address, |(_, host)| host)
+}
+
+// ============================================================================
 // Rolling hashrate tracker
 // ============================================================================
 
@@ -55,6 +147,11 @@ struct MiningStats {
 struct HashSample {
     time: Instant,
     hashes: u64,
+    /// `PoolConnection::interruptions` when the sample was taken.
+    interruptions: u64,
+    /// The miner was not mining when the sample was taken, or was interrupted
+    /// since the previous one.
+    paused: bool,
 }
 
 /// Tracks hashrate over rolling 1m, 5m, and 10m windows.
@@ -70,10 +167,13 @@ impl HashrateTracker {
         }
     }
 
-    fn record(&mut self, hashes: u64) {
+    fn record(&mut self, hashes: u64, mining: bool, interruptions: u64) {
+        let interrupted = self.samples.back().is_some_and(|s| s.interruptions != interruptions);
         self.samples.push_back(HashSample {
             time: Instant::now(),
             hashes,
+            interruptions,
+            paused: !mining || interrupted,
         });
         // Keep at most 10 minutes + a little margin of samples
         let cutoff = Instant::now() - std::time::Duration::from_secs(660);
@@ -102,13 +202,63 @@ impl HashrateTracker {
         let delta_hashes = newest.hashes.saturating_sub(oldest.hashes);
         Some(delta_hashes as f64 / elapsed)
     }
+
+    /// Whether the window holds a paused sample, so that its rate averages
+    /// over time spent not hashing. Errs towards marking: a pause just before
+    /// the window's oldest sample still counts, for one more sample.
+    fn paused_within(&self, window_secs: u64) -> bool {
+        let cutoff = Instant::now() - Duration::from_secs(window_secs);
+        self.samples.iter().any(|s| s.time >= cutoff && s.paused)
+    }
 }
 
 /// Snapshot of rolling hashrates returned to the caller.
 pub struct HashrateSnapshot {
+    pub state: MinerState,
     pub rate_1m: Option<f64>,
     pub rate_5m: Option<f64>,
     pub rate_10m: Option<f64>,
+    /// Whether each rate above averages over time spent not mining.
+    pub paused_1m: bool,
+    pub paused_5m: bool,
+    pub paused_10m: bool,
+}
+
+impl HashrateSnapshot {
+    /// The stats line's rates. A rate that covers time not mining is marked,
+    /// so that it does not read as a slow miner.
+    pub fn rates(&self) -> String {
+        let windows = [
+            ("1m", self.rate_1m, self.paused_1m),
+            ("5m", self.rate_5m, self.paused_5m),
+            ("10m", self.rate_10m, self.paused_10m),
+        ];
+        let mut out = "H/s".to_string();
+        let mut marked = false;
+        for (name, rate, paused) in windows {
+            match rate {
+                Some(rate) => {
+                    marked |= paused;
+                    out += &format!(" {name}:{rate:.1}{}", if paused { "*" } else { "" });
+                }
+                None => out += &format!(" {name}:-"),
+            }
+        }
+        if marked {
+            out += " (*includes time not mining)";
+        }
+        out
+    }
+
+    /// The expected seconds between shares at the current rate, and whether
+    /// that rate averages over time spent not mining.
+    pub fn share_interval(&self, difficulty: u64) -> Option<(f64, bool)> {
+        let (rate, paused) = match self.rate_1m {
+            Some(rate) => (rate, self.paused_1m),
+            None => (self.rate_5m?, self.paused_5m),
+        };
+        (rate > 0.0 && difficulty > 0).then(|| (difficulty as f64 / rate, paused))
+    }
 }
 
 /// Tracks shares found and timing for the CLI display.
@@ -134,6 +284,8 @@ pub struct Miner {
     thread_count: u32,
     hashrate_bits: Arc<AtomicU64>,
     mining_active: Arc<AtomicBool>,
+    /// Raised while a worker generates the dataset; see `build_flagged`.
+    building_dataset: Arc<AtomicBool>,
     start_time: Option<Instant>,
     total_hashes: Arc<AtomicU64>,
     stats: Option<Arc<MiningStats>>,
@@ -152,6 +304,7 @@ impl Miner {
             thread_count: 2,
             hashrate_bits: Arc::new(AtomicU64::new(0)),
             mining_active,
+            building_dataset: Arc::new(AtomicBool::new(false)),
             start_time: None,
             total_hashes: Arc::new(AtomicU64::new(0)),
             stats: None,
@@ -243,6 +396,15 @@ impl Miner {
     }
 
     pub fn start(&mut self) -> Result<(), String> {
+        self.start_with(build_dataset)
+    }
+
+    /// `start` with the dataset builder as a parameter, so that tests can run
+    /// the real workers without the 2 GiB build.
+    fn start_with<B>(&mut self, build: B) -> Result<(), String>
+    where
+        B: Fn(&[u8]) -> RandomXDataset + Clone + Send + 'static,
+    {
         let pool = match &self.pool_connection {
             Some(p) => p.clone(),
             None => return Err("Pool connection not initialized".into()),
@@ -273,6 +435,8 @@ impl Miner {
             let total_hashes = self.total_hashes.clone();
             let hashrate_bits = self.hashrate_bits.clone();
             let ds_cache = dataset_cache.clone();
+            let building_dataset = self.building_dataset.clone();
+            let build = build.clone();
             let native_loop = self.native_loop;
             let verify_shares = self.verify_shares;
 
@@ -292,6 +456,8 @@ impl Miner {
                         stats,
                         native_loop,
                         verify_shares,
+                        building_dataset,
+                        build,
                     );
                 })
                 .map_err(|e| format!("Failed to spawn worker {}: {}", thread_id, e))?;
@@ -358,11 +524,39 @@ impl Miner {
         ShareStats { total_found, last_found_elapsed_secs: elapsed }
     }
 
+    /// What the miner is doing right now.
+    pub fn state(&self) -> MinerState {
+        // `mining_active` is read last: it goes false before any worker ends
+        // on a normal shutdown, so that is never reported as stopped workers.
+        let workers_stopped = !self.workers.is_empty()
+            && self.workers.iter().all(|w| w.is_finished())
+            && self.mining_active.load(Ordering::SeqCst);
+        let pool = self.pool_connection.as_ref().map(|p| p.status()).unwrap_or_default();
+        let building_dataset = self.building_dataset.load(Ordering::SeqCst);
+        MinerState::derive(workers_stopped, pool, building_dataset)
+    }
+
+    /// The pool in use, for display, or `None` when no backups are configured.
+    /// While reconnecting it is the pool being tried.
+    pub fn active_pool(&self) -> Option<String> {
+        if self.backup_pools.is_empty() {
+            return None;
+        }
+        let pool = self.pool_connection.as_ref()?.current_pool();
+        Some(without_userinfo(&pool).to_string())
+    }
+
     /// Record a sample and return rolling hashrate snapshots.
     pub fn snapshot_hashrates(&mut self) -> HashrateSnapshot {
+        let state = self.state();
         let hashes = self.total_hashes.load(Ordering::Relaxed);
-        self.hashrate_tracker.record(hashes);
+        let interruptions = self.pool_connection.as_ref().map_or(0, |p| p.interruptions());
+        self.hashrate_tracker.record(hashes, state == MinerState::Mining, interruptions);
         HashrateSnapshot {
+            state,
+            paused_1m: self.hashrate_tracker.paused_within(60),
+            paused_5m: self.hashrate_tracker.paused_within(300),
+            paused_10m: self.hashrate_tracker.paused_within(600),
             rate_1m: self.hashrate_tracker.rate_over(60),
             rate_5m: self.hashrate_tracker.rate_over(300),
             rate_10m: self.hashrate_tracker.rate_over(600),
@@ -667,6 +861,8 @@ fn worker_loop(
     stats: Arc<MiningStats>,
     native_loop: bool,
     verify_shares: bool,
+    building_dataset: Arc<AtomicBool>,
+    build: impl Fn(&[u8]) -> RandomXDataset,
 ) {
     log::info!("Worker {} started", thread_id);
 
@@ -731,7 +927,10 @@ fn worker_loop(
                 verify_shares,
                 PREVIOUS_DATASET_RELEASE_TIMEOUT,
                 |seed| job_is_on_seed(pool.get_work().as_deref(), seed),
-                build_dataset,
+                |seed| {
+                    pool.note_interruption();
+                    build_flagged(&building_dataset, seed, &build)
+                },
             ) else {
                 continue;
             };
@@ -776,12 +975,13 @@ fn worker_loop(
 
         let rx_vm = vm.as_mut().unwrap();
 
-        if job_blob_current.len() < 43 || job_blob_next.len() < 43 {
+        if job_blob_current.len() < MIN_BLOB_LEN || job_blob_next.len() < MIN_BLOB_LEN {
             if !warned_short_blob_for_job {
                 log::warn!(
-                    "Skipping malformed job {}: blob too short ({} bytes, expected >= 43)",
+                    "Skipping malformed job {}: blob too short ({} bytes, expected >= {})",
                     job.job_id,
-                    job.blob.len()
+                    job.blob.len(),
+                    MIN_BLOB_LEN
                 );
                 warned_short_blob_for_job = true;
             }
@@ -2149,5 +2349,379 @@ mod worker_identity_tests {
         miner
             .initialize(&dead, "4user", 1, crate::donate::DEFAULT_DONATE_LEVEL, None)
             .expect("the backup accepts the login");
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::mpsc;
+
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    /// Every combination of inputs, against the precedence written as a list.
+    #[test]
+    fn the_state_follows_the_precedence_for_every_combination() {
+        use MinerState::*;
+        for bits in 0..64u8 {
+            let bit = |n: u8| bits & (1 << n) != 0;
+            let (stopped, building) = (bit(0), bit(1));
+            let pool = PoolStatus {
+                logged_in: bit(2),
+                job_refused: bit(3),
+                has_job: bit(4),
+                job_too_short: bit(5),
+            };
+            let applicable = [
+                (stopped, WorkersStopped),
+                (!pool.logged_in, Reconnecting),
+                (pool.job_refused, JobRefused),
+                (building, BuildingDataset),
+                (!pool.has_job, WaitingForJob),
+                (pool.job_too_short, JobTooShort),
+                (true, Mining),
+            ];
+            let expected = applicable.iter().find(|(applies, _)| *applies).unwrap().1;
+            assert_eq!(
+                MinerState::derive(stopped, pool, building),
+                expected,
+                "{pool:?} stopped={stopped} building={building}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_state_but_mining_is_named_on_the_line() {
+        use MinerState::*;
+        assert_eq!(Reconnecting.line_prefix(), "NOT MINING: reconnecting to the pool | ");
+        assert_eq!(JobRefused.line_prefix(), "NOT MINING: pool job refused, not rx/0 | ");
+        assert_eq!(BuildingDataset.line_prefix(), "NOT MINING: building the dataset | ");
+        assert_eq!(WaitingForJob.line_prefix(), "NOT MINING: waiting for a job from the pool | ");
+        assert_eq!(
+            WorkersStopped.line_prefix(),
+            "NOT MINING: all worker threads have stopped, restart | "
+        );
+        assert_eq!(
+            JobTooShort.line_prefix(),
+            "NOT MINING: malformed pool job, blob too short | "
+        );
+        assert_eq!(Mining.line_prefix(), "");
+    }
+
+    /// The flag is up during a build and down after it, whether it returns or
+    /// panics, and a request that builds nothing never raises it.
+    #[test]
+    fn the_building_flag_covers_the_build_and_nothing_else() {
+        let flag = AtomicBool::new(false);
+        let cache: Mutex<Option<DatasetCache<Vec<u8>>>> = Mutex::new(None);
+        let up = || flag.load(Ordering::SeqCst);
+        let request = |current: bool, build: &dyn Fn(&[u8]) -> Vec<u8>| {
+            get_or_generate_dataset(&cache, b"seed", 0, LIMIT, |_| current, |seed| {
+                build_flagged(&flag, seed, build)
+            })
+        };
+
+        assert!(request(false, &|_| panic!("a stale request must not build")).is_none());
+        assert!(!up(), "raised by a refused request");
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            request(true, &|_| {
+                assert!(up(), "not raised during the build");
+                panic!("simulated build failure")
+            })
+        }));
+        let message = *panicked.expect_err("the build panics").downcast::<&str>().unwrap();
+        assert_eq!(message, "simulated build failure");
+        assert!(!up(), "still raised after a panic");
+
+        let built = request(true, &|seed| {
+            assert!(up(), "not raised during the next build");
+            seed.to_vec()
+        });
+        assert_eq!(built.unwrap().as_slice(), b"seed");
+        assert!(!up(), "still raised after a successful build");
+    }
+
+    /// Samples as `(age in seconds, hashes, paused)`.
+    fn tracker(samples: &[(u64, u64, bool)]) -> HashrateTracker {
+        let now = Instant::now();
+        let mut tracker = HashrateTracker::new();
+        for &(age, hashes, paused) in samples {
+            let time = now - Duration::from_secs(age);
+            tracker.samples.push_back(HashSample { time, hashes, interruptions: 0, paused });
+        }
+        tracker
+    }
+
+    #[test]
+    fn a_window_is_marked_only_while_it_covers_time_not_mining() {
+        let t = tracker(&[(200, 0, false), (100, 0, true), (30, 700, false), (5, 950, false)]);
+        assert!(!t.paused_within(60), "the pause has left this window");
+        assert!(t.paused_within(300));
+        assert!(!tracker(&[(100, 0, false), (5, 950, false)]).paused_within(300));
+    }
+
+    #[test]
+    fn rates_are_marked_per_window_and_explained_once() {
+        let mut snap = HashrateSnapshot {
+            state: MinerState::Mining,
+            rate_1m: Some(1000.04),
+            rate_5m: Some(400.0),
+            rate_10m: None,
+            paused_1m: false,
+            paused_5m: false,
+            paused_10m: false,
+        };
+        assert_eq!(snap.rates(), "H/s 1m:1000.0 5m:400.0 10m:-");
+        snap.paused_10m = true;
+        assert_eq!(snap.rates(), "H/s 1m:1000.0 5m:400.0 10m:-", "no rate, nothing to mark");
+        snap.paused_5m = true;
+        assert_eq!(
+            snap.rates(),
+            "H/s 1m:1000.0 5m:400.0* 10m:- (*includes time not mining)"
+        );
+        snap.paused_1m = true;
+        assert!(snap.rates().starts_with("H/s 1m:1000.0* 5m:400.0* 10m:- (*"));
+    }
+
+    #[test]
+    fn the_share_interval_is_marked_with_the_rate_it_comes_from() {
+        let mut snap = HashrateSnapshot {
+            state: MinerState::Mining,
+            rate_1m: Some(100.0),
+            rate_5m: Some(50.0),
+            rate_10m: None,
+            paused_1m: false,
+            paused_5m: true,
+            paused_10m: true,
+        };
+        assert_eq!(snap.share_interval(1000), Some((10.0, false)));
+        assert_eq!(snap.share_interval(0), None);
+        snap.paused_1m = true;
+        assert_eq!(snap.share_interval(1000), Some((10.0, true)));
+        snap.rate_1m = Some(0.0);
+        assert_eq!(snap.share_interval(1000), None);
+        (snap.rate_1m, snap.paused_1m) = (None, false);
+        assert_eq!(snap.share_interval(1000), Some((20.0, true)));
+        snap.rate_5m = None;
+        assert_eq!(snap.share_interval(1000), None);
+    }
+
+    #[test]
+    fn a_displayed_pool_address_carries_no_credentials() {
+        assert_eq!(without_userinfo("pool.example:3333"), "pool.example:3333");
+        assert_eq!(without_userinfo("stratum+tcp://h:1"), "stratum+tcp://h:1");
+        assert_eq!(without_userinfo("user:s3cret@h:1"), "h:1");
+        assert_eq!(without_userinfo("stratum+ssl://user:p@ss@h:1"), "h:1");
+    }
+
+    /// Accept one connection and answer its login, with `job` if given.
+    fn accept_login(listener: &TcpListener, job: Option<&str>) -> TcpStream {
+        let (mut sock, _) = listener.accept().expect("accept");
+        let mut line = String::new();
+        BufReader::new(sock.try_clone().unwrap()).read_line(&mut line).expect("login");
+        let id = &serde_json::from_str::<serde_json::Value>(&line).expect("JSON")["id"];
+        let job = job.map(|j| format!(r#","job":{j}"#)).unwrap_or_default();
+        writeln!(sock, r#"{{"id":{id},"result":{{"id":"sess","status":"OK"{job}}}}}"#).unwrap();
+        sock
+    }
+
+    fn job(id: &str, algo: &str) -> String {
+        let (blob, seed) = ("00".repeat(76), "ab".repeat(32));
+        format!(
+            r#"{{"blob":"{blob}","job_id":"{id}","target":"01000000","seed_hash":"{seed}","algo":"{algo}"}}"#
+        )
+    }
+
+    fn send_job(sock: &mut TcpStream, id: &str, algo: &str) {
+        writeln!(sock, r#"{{"method":"job","params":{}}}"#, job(id, algo)).unwrap();
+    }
+
+    #[track_caller]
+    fn wait_for(miner: &Miner, state: MinerState) {
+        let deadline = Instant::now() + LIMIT;
+        while miner.state() != state {
+            assert!(Instant::now() < deadline, "still {:?}, expected {state:?}", miner.state());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Every state, through the real login, receiver thread and worker loop.
+    /// Only the dataset build is replaced.
+    #[test]
+    fn a_running_miner_reports_each_state() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = format!("stratum+tcp://{}", listener.local_addr().unwrap());
+        // Donation off the clock: a 1% level starts with 99 minutes of user time.
+        let mut miner = Miner::new(Arc::new(AtomicBool::new(true)));
+        let server = thread::spawn(move || (accept_login(&listener, None), listener));
+        miner.initialize(&addr, "4user", 1, 1, None).expect("initialize");
+        let (mut sock, listener) = server.join().unwrap();
+
+        let (finish_build, build_may_finish) = mpsc::channel::<()>();
+        let build_may_finish = Arc::new(Mutex::new(build_may_finish));
+        miner
+            .start_with(move |_| {
+                build_may_finish.lock().unwrap().recv_timeout(LIMIT).expect("build released");
+                RandomXDataset::zeroed_for_test()
+            })
+            .expect("start");
+        assert_eq!(miner.state(), MinerState::WaitingForJob);
+
+        send_job(&mut sock, "j1", "rx/0");
+        wait_for(&miner, MinerState::BuildingDataset);
+        send_job(&mut sock, "j2", "rx/2");
+        wait_for(&miner, MinerState::JobRefused);
+        send_job(&mut sock, "j3", "rx/0");
+        wait_for(&miner, MinerState::BuildingDataset);
+        finish_build.send(()).unwrap();
+        wait_for(&miner, MinerState::Mining);
+        assert!(!miner.snapshot_hashrates().paused_1m);
+
+        sock.shutdown(Shutdown::Both).unwrap();
+        wait_for(&miner, MinerState::Reconnecting);
+        let snap = miner.snapshot_hashrates();
+        assert_eq!(snap.state, MinerState::Reconnecting);
+        assert!(snap.paused_1m && snap.paused_5m && snap.paused_10m);
+
+        let _sock = accept_login(&listener, Some(&job("j4", "rx/0")));
+        wait_for(&miner, MinerState::Mining);
+        assert!(miner.snapshot_hashrates().paused_1m, "the pause is still in the window");
+        miner.stop();
+    }
+
+    /// A miner with one worker, running `build`, logged in to a fake pool that
+    /// has sent no job.
+    fn running_miner(
+        build: impl Fn(&[u8]) -> RandomXDataset + Clone + Send + 'static,
+    ) -> (Miner, TcpStream, TcpListener) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = format!("stratum+tcp://{}", listener.local_addr().unwrap());
+        let mut miner = Miner::new(Arc::new(AtomicBool::new(true)));
+        let server = thread::spawn(move || (accept_login(&listener, None), listener));
+        miner.initialize(&addr, "4user", 1, 1, None).expect("initialize");
+        let (sock, listener) = server.join().unwrap();
+        miner.start_with(build).expect("start");
+        (miner, sock, listener)
+    }
+
+    /// Pauses that begin and end between two samples, both of which find the
+    /// miner mining: a refused job, a dataset build and a reconnect.
+    #[test]
+    fn a_pause_between_two_samples_is_still_marked() {
+        let builds = Arc::new(AtomicU32::new(0));
+        let counter = builds.clone();
+        let (mut miner, mut sock, listener) = running_miner(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            RandomXDataset::zeroed_for_test()
+        });
+        let mining_on = |miner: &Miner, id: &str, built: u32| {
+            let deadline = Instant::now() + LIMIT;
+            let current = || miner.pool_connection.as_ref().unwrap().get_work();
+            while current().is_none_or(|j| j.job_id != id)
+                || builds.load(Ordering::SeqCst) != built
+                || miner.state() != MinerState::Mining
+            {
+                assert!(Instant::now() < deadline, "not mining {id}: {:?}", miner.state());
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // Start the window afresh, with one unmarked sample taken while mining.
+        let baseline = |miner: &mut Miner| {
+            miner.hashrate_tracker = HashrateTracker::new();
+            let snap = miner.snapshot_hashrates();
+            assert_eq!((snap.state, snap.paused_1m), (MinerState::Mining, false));
+        };
+        let assert_marked = |miner: &mut Miner, marked: bool, cause: &str| {
+            let snap = miner.snapshot_hashrates();
+            assert_eq!((snap.state, snap.paused_1m), (MinerState::Mining, marked), "{cause}");
+        };
+
+        send_job(&mut sock, "j1", "rx/0");
+        mining_on(&miner, "j1", 1);
+        baseline(&mut miner);
+        send_job(&mut sock, "j2", "rx/0");
+        mining_on(&miner, "j2", 1);
+        assert_marked(&mut miner, false, "an ordinary new job is no pause");
+
+        send_job(&mut sock, "j3", "rx/2");
+        send_job(&mut sock, "j4", "rx/0");
+        mining_on(&miner, "j4", 1);
+        assert_marked(&mut miner, true, "a refused job");
+
+        baseline(&mut miner);
+        let other_seed = job("j5", "rx/0").replace(&"ab".repeat(32), &"cd".repeat(32));
+        writeln!(sock, r#"{{"method":"job","params":{other_seed}}}"#).unwrap();
+        mining_on(&miner, "j5", 2);
+        assert_marked(&mut miner, true, "a dataset build");
+
+        baseline(&mut miner);
+        sock.shutdown(Shutdown::Both).unwrap();
+        let same_seed = other_seed.replace("j5", "j6");
+        let _sock = accept_login(&listener, Some(&same_seed));
+        mining_on(&miner, "j6", 2);
+        assert_marked(&mut miner, true, "a reconnect");
+        miner.stop();
+    }
+
+    #[test]
+    fn a_job_the_workers_skip_is_not_reported_as_mining() {
+        let (mut miner, mut sock, _listener) =
+            running_miner(|_| RandomXDataset::zeroed_for_test());
+        let short = job("j1", "rx/0").replace(&"00".repeat(76), &"00".repeat(MIN_BLOB_LEN - 1));
+        writeln!(sock, r#"{{"method":"job","params":{short}}}"#).unwrap();
+        wait_for(&miner, MinerState::JobTooShort);
+        assert!(miner.snapshot_hashrates().paused_1m);
+        send_job(&mut sock, "j2", "rx/0");
+        wait_for(&miner, MinerState::Mining);
+        miner.stop();
+    }
+
+    #[test]
+    fn a_miner_whose_workers_have_all_died_is_not_reported_as_mining() {
+        let (mut miner, mut sock, _listener) =
+            running_miner(|_| panic!("simulated build failure"));
+        assert_eq!(miner.state(), MinerState::WaitingForJob);
+        send_job(&mut sock, "j1", "rx/0");
+        wait_for(&miner, MinerState::WorkersStopped);
+        assert!(miner.snapshot_hashrates().paused_1m);
+        // Workers that ended because the miner was told to stop are no fault.
+        miner.mining_active.store(false, Ordering::SeqCst);
+        assert_ne!(miner.state(), MinerState::WorkersStopped);
+        miner.stop();
+    }
+
+    #[test]
+    fn the_active_pool_is_shown_only_with_backups_and_follows_failover() {
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        for with_backup in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let live = listener.local_addr().unwrap().to_string();
+            thread::spawn(move || {
+                let _sock = accept_login(&listener, None);
+                thread::sleep(Duration::from_secs(2));
+            });
+            let mut miner = Miner::new(Arc::new(AtomicBool::new(false)));
+            let primary = if with_backup {
+                miner.set_backup_pools(vec![live.clone()]);
+                dead.to_string()
+            } else {
+                live.clone()
+            };
+            miner.initialize(&primary, "4user", 1, 1, None).expect("initialize");
+            assert_eq!(miner.active_pool(), with_backup.then_some(live));
+        }
+    }
+
+    #[test]
+    fn the_active_pool_hides_userinfo() {
+        let mut miner = Miner::new(Arc::new(AtomicBool::new(false)));
+        let mut pool = PoolConnection::new(1);
+        pool.set_pools(vec!["user:s3cret@h:1".into(), "b:2".into()]);
+        miner.pool_connection = Some(Arc::new(pool));
+        miner.set_backup_pools(vec!["b:2".into()]);
+        assert_eq!(miner.active_pool().as_deref(), Some("h:1"));
     }
 }

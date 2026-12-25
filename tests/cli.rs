@@ -212,6 +212,46 @@ fn a_mainnet_shaped_wallet_draws_no_warning() {
     assert!(output.contains("Failed to initialize"), "{output}");
 }
 
+/// The real stats line, 10 s in, from a pool that has sent no job (#106).
+#[test]
+fn the_stats_line_names_the_state_and_the_active_pool() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let pool = format!("stratum+tcp://{}", listener.local_addr().unwrap());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_minertim"))
+        .args([&pool, "4secret-wallet", "1", "--pass=s3cret", "--rig-id=attic-rig"])
+        .args(["--backup-pool", "stratum+tcp://127.0.0.1:1"])
+        .env("RUST_LOG", "info")
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn minertim");
+
+    let (mut sock, _) = listener.accept().expect("accept");
+    BufReader::new(sock.try_clone().unwrap()).read_line(&mut String::new()).expect("login");
+    writeln!(sock, r#"{{"id":1,"result":{{"id":"sess","status":"OK"}}}}"#).unwrap();
+
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
+        let _ = tx.send(lines.find(|l| l.contains("H/s 1m:")));
+    });
+    let line = rx.recv_timeout(Duration::from_secs(30));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let line = line.expect("no stats line within 30 s").expect("exited without a stats line");
+    assert!(
+        line.contains("] NOT MINING: waiting for a job from the pool | H/s 1m:- 5m:- 10m:- | "),
+        "{line}"
+    );
+    assert!(line.ends_with(&format!(" | Pool: {pool}")), "{line}");
+    for private in ["4secret-wallet", "s3cret", "attic-rig"] {
+        assert!(!line.contains(private), "{line}");
+    }
+}
+
 /// What the binary prints when keep-awake is asked for on this platform.
 const KEEP_AWAKE_SAYS: &str = if cfg!(target_os = "macos") {
     "Keep-awake is on"

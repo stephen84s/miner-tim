@@ -33,10 +33,20 @@ claim and the criterion narrowed, before merge.
    `minertim --verison` and `minertim --bogus` print the full usage and exit 1.
    `AUDIT.md` says an unknown option exits 2.
 4. **nit** - `--version=1` says `unknown option --version`.
+5. **minor - whitespace-only values: checker and parsers disagree.** Run:
+   `--donate-level ' '` and a third positional `' '` exit 2;
+   `--native-loop ' '` and `--pass ' '` warn "empty value" and continue.
+   `check_args` uses `is_empty()`, the parsers `trim().is_empty()`. Issue #103
+   lists tolerance of empty values as unchanged. Trim, or say whitespace is not
+   empty.
+6. **minor - stale doc comments on `parse_switch`/`parse_switch_with`.** They
+   still say a bad value never stops the miner booting, and that an unquoted
+   unset `$NL` hits the warned bare-flag arm. That holds only at the end of
+   argv: `--native-loop --pass p` now exits 2 (run).
 
 ## Checklist
 
-1. Correctness: done. Findings 1-4.
+1. Correctness: done. Findings 1-5.
 2. Silent failure: done. Finding 2.
 3. Switch fail-safe directions: done. `parse_switch_with`, `parse_native_loop`,
    `parse_verify_shares` unchanged in the diff; native loop off and verify on
@@ -51,18 +61,20 @@ claim and the criterion narrowed, before merge.
 5. Resources: nothing allocated.
 6. Docs/audit: release lib 276 passed 4 ignored, bin 40, CLI 7: reproduced.
    Clippy `-D warnings` clean. `mutants.sh` passes `--lib`, so it cannot reach
-   `src/bin/`: confirmed. `tasks/CLI-01.md` matches. The entry needs the Review
-   paragraph.
+   `src/bin/`: confirmed. `tasks/CLI-01.md` matches. Finding 6. The entry needs
+   the Review paragraph.
 7. Concurrency: not touched.
 
 ## `make run`
 
-`make -n` with generated `mining.conf` files: all keys set, blank keys, `""`,
-CRLF endings, dash-leading PASS and RIG_ID. Order is pool, wallet, threads,
-then `--flag value`; all accepted by `check_args` (read, plus the unit test
-`every_make_run_shape_is_accepted`). Only refused shapes: malformed THREADS or
-DONATE_LEVEL (intended), or a value that is itself a known option
-(`RIG_ID=--help` already printed usage before).
+`make -n` with generated `mining.conf` files: blank keys, `""`, CRLF endings,
+dash-leading PASS and RIG_ID. One config with every key non-blank
+(`NATIVE_LOOP=off`, a 64-hex pin, `stratum+ssl://127.0.0.1:1`, PASS and RIG_ID
+with spaces) was generated and its command run: accepted, reached the
+connection failure. Order is pool, wallet, threads, then `--flag value`.
+Only refused shapes found: malformed THREADS or DONATE_LEVEL (intended), or a
+value that is itself a known option (`RIG_ID=--help` already printed usage
+before).
 
 ## Not verified
 

@@ -1,5 +1,7 @@
 # Review of PR #111 (CLI-01, #103), round 2
 
+No expected findings were stated in the round 2 brief.
+
 Reviewer tier: Sonnet (claude-sonnet-5-6). Head reviewed: `363b8f6`. Base:
 `154c720`, equal to `main` on GitHub.
 
@@ -15,7 +17,8 @@ jobs were pending at the last check.
 1. **minor (fix before merge) - `RIG_ID` beginning `--` now breaks `make run`.
    New in `4b05f73`.** `make -n run ... RIG_ID=--x` gives `--rig-id '--x'`;
    running it: `Usage error: --rig-id is missing its value`, exit 2. Same for
-   `--my rig--` and `-h=1`. At `197dc18` only known option names were refused.
+   `--my rig--`. At `197dc18` only known option names were refused (`-h=1` was
+   already refused there).
    #103: "Every command `make run` generates is still accepted". The AUDIT entry
    says such a `RIG_ID` "now needs `--rig-id=`", which `mining.conf` cannot
    express: the Makefile hardcodes the space form. What does work is a blank
@@ -33,6 +36,8 @@ jobs were pending at the last check.
 4. **nit - comments on `parse_switch`, `parse_switch_with`, `check_args`** say a
    following `-h` is refused. An exact `-h` prints usage and exits 0 before
    `check_args` runs (`--native-loop -h`, run). Only `-h=...` is refused.
+   Likewise the AUDIT entry's "anything starting `--`" exits 2: an exact
+   `--help` there prints usage and exits 0 (run).
 5. **nit** - the Review paragraph lists four of round 1's six findings; the two
    nits (unnamed option with one positional, `--version=1`) are not mentioned.
 
@@ -60,10 +65,11 @@ consumed, deliberately and tested.
 
 ## `make run`
 
-Generated and run: all keys set (refused only for the intended pin on a
-plaintext pool), all blank, dash-leading `PASS`, `RIG_ID` as `-x` and with
+Generated and run: all keys set (arguments accepted; then refused for the
+intended pin with a plaintext backup pool, before any connection), all blank, dash-leading `PASS`, `RIG_ID` as `-x` and with
 spaces: accepted. `--x`: finding 1. `RIG_ID=-h` prints usage, as before.
-Pool was 127.0.0.1:1 throughout.
+Pool was 127.0.0.1:1 throughout. "Accepted" means the arguments passed: the
+connection then failed with the sandbox's `Operation not permitted`.
 
 ## Not verified
 

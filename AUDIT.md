@@ -9903,7 +9903,7 @@ like a mainnet address logs one warning, without printing it, and mining
 continues. "Looks like" means base58, 95 characters starting `4` or `8`, or 106
 starting `4`, before any suffix.
 
-**Verification** (implementer, Sonnet, macOS): release tests lib 276 passed and
+**Verification** (implementer, Sonnet, macOS): release tests lib 283 passed and
 4 ignored, binary 46, CLI 10; clippy with `-D warnings` clean. 25 hand mutations
 of the new code, each failed a test. `mutants.sh` cannot reach `src/bin/`.
 
@@ -9911,3 +9911,10 @@ of the new code, each failed a test. `mutants.sh` cannot reach `src/bin/`.
 is still valid base58 passes silently; testnet and stagenet addresses warn. Seen
 while reading, not changed: the wallet is printed at `RUST_LOG=debug`, since the
 login log redacts `pass` and `rigid` but not `login`.
+
+**Review (Sonnet, pr-reviewer, round 1): no blocker or major.** Expectation
+stated beforehand: mergeable, nits or a minor about an unhandled suffix format.
+Found: the library test count was recorded as 276 (it is 283; minor, not
+predicted), and a nit that only `.` and `+` end the address, so `addr/rig` warns
+and a placeholder written that way is not refused (left as is). False positives:
+none. Ledger: `git show 0edb074:REVIEW_CLI-02.md`.

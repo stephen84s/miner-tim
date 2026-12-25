@@ -119,6 +119,15 @@ fn main() {
     };
     let pool = &args[1];
     let wallet = &args[2];
+    // Before the option parsers, which can log warnings of their own.
+    let wallet_check = check_wallet(wallet);
+    if wallet_check == WalletCheck::Unset {
+        eprintln!(
+            "Usage error: the <wallet> argument is not set. Use your own Monero wallet \
+             address (WALLET in mining.conf). See --help."
+        );
+        std::process::exit(2);
+    }
     let donate_level = parse_donate_level(&args);
     let tls_fingerprint = match parse_tls_fingerprint(&args) {
         Ok(f) => f,
@@ -197,6 +206,14 @@ fn main() {
         donate_level,
         donate::MIN_DONATE_LEVEL,
     );
+
+    // The text is fixed: the argument may be a proxy login or a secret.
+    if wallet_check == WalletCheck::Unrecognized {
+        log::warn!(
+            "The wallet does not look like a Monero address; mining continues. Check it \
+             unless your pool or proxy expects this login."
+        );
+    }
 
     log::info!("Connecting to {}...", pool);
     if let Err(e) = miner.initialize(pool, wallet, threads, donate_level, tls_fingerprint) {
@@ -349,6 +366,45 @@ fn check_positionals(args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The wallet `mining.conf.example` ships, to be replaced by the user's own.
+const PLACEHOLDER_WALLET: &str = "YOUR_WALLET_ADDRESS_HERE";
+
+#[derive(Debug, PartialEq)]
+enum WalletCheck {
+    /// Shaped like a mainnet address.
+    Mainnet,
+    /// Anything else. A proxy may accept it, so it is only warned about.
+    Unrecognized,
+    /// Empty or still the placeholder: never worth mining to.
+    Unset,
+}
+
+/// Classify the `<wallet>` argument. A pool's `.worker` or `+difficulty` suffix
+/// is not part of the address. The checksum is not verified.
+fn check_wallet(wallet: &str) -> WalletCheck {
+    let base = |s: &str| s.split(['.', '+']).next().unwrap_or("").to_string();
+    if wallet.trim().is_empty() || base(wallet.trim()).trim() == PLACEHOLDER_WALLET {
+        return WalletCheck::Unset;
+    }
+    // Not trimmed: the pool is sent the argument as it is.
+    let address = base(wallet);
+    let base58 = address
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() && !matches!(c, '0' | 'O' | 'I' | 'l'));
+    // 95 characters: a standard address (4) or a subaddress (8). 106: an
+    // integrated address (4).
+    let shaped = match address.len() {
+        95 => address.starts_with(['4', '8']),
+        106 => address.starts_with('4'),
+        _ => false,
+    };
+    if base58 && shaped {
+        WalletCheck::Mainnet
+    } else {
+        WalletCheck::Unrecognized
+    }
 }
 
 /// The options that take a value, as `--flag value` or `--flag=value`.
@@ -915,6 +971,99 @@ fn format_duration(secs: f64) -> String {
 mod tests {
     use super::*;
     use minertim::pool_connection::parse_cert_fingerprint;
+
+    // --- wallet checking -------------------------------------------------
+
+    /// A made-up address of the given prefix and total length.
+    fn address(prefix: char, len: usize) -> String {
+        format!("{prefix}{}", "A".repeat(len - 1))
+    }
+
+    const SUFFIXES: [&str; 5] = ["", ".rig", "+1000", ".rig+1000", "+1000.rig"];
+
+    fn assert_wallet(wallet: &str, expected: WalletCheck) {
+        assert_eq!(check_wallet(wallet), expected, "{wallet:?}");
+    }
+
+    #[test]
+    fn mainnet_shaped_wallets_are_recognised_with_or_without_suffixes() {
+        // Standard, subaddress, integrated.
+        for wallet in [address('4', 95), address('8', 95), address('4', 106)] {
+            for suffix in SUFFIXES {
+                assert_wallet(&format!("{wallet}{suffix}"), WalletCheck::Mainnet);
+            }
+        }
+        // A worker name may hold characters that base58 does not.
+        assert_wallet(&format!("{}.rig-0 OIl", address('4', 95)), WalletCheck::Mainnet);
+    }
+
+    #[test]
+    fn a_wrong_length_or_prefix_is_unrecognised() {
+        for (prefix, len) in [
+            ('4', 94),
+            ('4', 96),
+            ('4', 105),
+            ('4', 107),
+            ('8', 94),
+            ('8', 106),
+            ('5', 95),
+            ('5', 106),
+            ('9', 95),
+        ] {
+            for suffix in SUFFIXES {
+                let wallet = format!("{}{suffix}", address(prefix, len));
+                assert_wallet(&wallet, WalletCheck::Unrecognized);
+            }
+        }
+    }
+
+    #[test]
+    fn a_character_outside_base58_is_unrecognised() {
+        for c in ['0', 'O', 'I', 'l', '-', '_', ' ', '@'] {
+            let wallet = format!("{}{c}", address('4', 94));
+            assert_wallet(&wallet, WalletCheck::Unrecognized);
+        }
+        // Two bytes, so that the length in bytes is still 95.
+        assert_wallet(&format!("{}é", address('4', 93)), WalletCheck::Unrecognized);
+        let valid = address('4', 95);
+        for wallet in [format!(" {valid}"), format!("{valid} "), format!("{valid}/rig")] {
+            assert_wallet(&wallet, WalletCheck::Unrecognized);
+        }
+    }
+
+    #[test]
+    fn a_proxy_login_is_unrecognised_but_not_refused() {
+        for wallet in [
+            "wallet",
+            "user@example.com",
+            "rig1.office",
+            ".rig",
+            "+1000",
+            "YOUR_WALLET_ADDRESS",
+            "YOUR_WALLET_ADDRESS_HERE2",
+        ] {
+            assert_wallet(wallet, WalletCheck::Unrecognized);
+        }
+    }
+
+    #[test]
+    fn an_empty_or_placeholder_wallet_is_unset() {
+        for wallet in ["", " ", "\t"] {
+            assert_wallet(wallet, WalletCheck::Unset);
+        }
+        for suffix in SUFFIXES {
+            assert_wallet(&format!("{PLACEHOLDER_WALLET}{suffix}"), WalletCheck::Unset);
+            assert_wallet(&format!(" {PLACEHOLDER_WALLET} {suffix} "), WalletCheck::Unset);
+        }
+    }
+
+    /// The refusal is of no use if the example config ships something else.
+    #[test]
+    fn the_placeholder_is_what_the_example_config_ships() {
+        let example = include_str!("../../mining.conf.example");
+        let line = format!("WALLET={PLACEHOLDER_WALLET}");
+        assert!(example.lines().any(|l| l == line), "{line}");
+    }
 
     // --- argument checking -----------------------------------------------
 

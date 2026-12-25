@@ -155,3 +155,51 @@ fn an_empty_thread_count_warns_and_uses_the_default() {
         assert!(!output.contains("Usage error"), "{empty:?}: {output}");
     }
 }
+
+#[test]
+fn an_unset_wallet_is_refused_before_anything_else_happens() {
+    for wallet in [
+        "",
+        " ",
+        "YOUR_WALLET_ADDRESS_HERE",
+        "YOUR_WALLET_ADDRESS_HERE.rig",
+        "YOUR_WALLET_ADDRESS_HERE+1000",
+    ] {
+        // The second run has an option whose parser warns, which must not come
+        // out ahead of the refusal.
+        for extra in [&[][..], &["--native-loop", ""]] {
+            let mut args = vec![POOL, wallet];
+            args.extend_from_slice(extra);
+            let (code, output) = run(&args);
+            assert_eq!(code, Some(2), "{args:?}: {output}");
+            assert_eq!(output.lines().count(), 1, "{args:?}: {output}");
+            assert!(output.starts_with("Usage error:"), "{args:?}: {output}");
+            assert!(output.contains("wallet"), "{args:?}: {output}");
+        }
+    }
+}
+
+const WALLET_WARNING: &str = "does not look like a Monero address";
+
+#[test]
+fn an_unrecognised_wallet_warns_without_echoing_it_and_continues() {
+    let (code, output) = run(&[POOL, "s3cretlogin.rig"]);
+    assert_eq!(code, Some(1), "{output}");
+    assert!(!output.contains("s3cret"), "{output}");
+    assert_eq!(output.matches(WALLET_WARNING).count(), 1, "{output}");
+    let warning = output.find(WALLET_WARNING).unwrap();
+    let connecting = output.find("Connecting to").expect("connects");
+    assert!(warning < connecting, "{output}");
+    let line = output.lines().find(|l| l.contains(WALLET_WARNING)).unwrap();
+    assert!(line.contains("WARN"), "{output}");
+    assert!(output.contains("Failed to initialize"), "{output}");
+}
+
+#[test]
+fn a_mainnet_shaped_wallet_draws_no_warning() {
+    let wallet = format!("4{}.rig+1000", "A".repeat(94));
+    let (code, output) = run(&[POOL, &wallet]);
+    assert_eq!(code, Some(1), "{output}");
+    assert!(!output.contains(WALLET_WARNING), "{output}");
+    assert!(output.contains("Failed to initialize"), "{output}");
+}

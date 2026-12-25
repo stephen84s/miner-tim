@@ -10183,3 +10183,24 @@ build-to-build gap; a swapped allocation-order control as such (the A/A covers
 order bias only at identical code). Raw logs, driver and analysis script are kept
 locally under `.claude/worktrees/bench-2026-12-27/`, which git ignores, so they
 are not retrievable from the repository.
+
+### RELEASE-04 (2026-12-25): v0.1.4 published (#109)
+
+**Request:** the owner approved the release.
+
+**Files:** `AUDIT.md`, `tasks/RELEASE-03.md`.
+
+**Done:** `make dist` on `main` at `0664fe9`; annotated tag `v0.1.4` on that
+commit, created with `git tag` directly (`make release` refuses an unclean tree,
+and the checkout held an untracked run log); the workflow opened the draft; the
+tarball and `SHA256SUMS` were uploaded and the release published
+(2026-12-25T09:40:50Z).
+
+**Verification** (lead, this Mac): the assets downloaded back from GitHub passed
+`shasum -c` (tarball
+`6955557235f1b7b868a365d417862398ba2185746bcb6cc60d0f875673368027`), unpacked to
+one folder, `--version` printed `minertim 0.1.4`, and a run against a closed
+local port reported connection refused.
+
+**Not established:** a live pool session with this build, so its supportxmr login
+is untested; a browser download and the Gatekeeper prompt.

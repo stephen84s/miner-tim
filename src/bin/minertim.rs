@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use minertim::donate;
 use minertim::pool_connection::{parse_cert_fingerprints, CertPins, WorkerIdentity};
-use minertim::miner::Miner;
+use minertim::miner::{HashrateSnapshot, Miner};
 
 mod keep_awake;
 
@@ -257,25 +257,13 @@ fn main() {
         let best = miner.get_best_hash_val();
         let share_stats = miner.get_share_stats();
 
-        let current = snap.rate_1m.or(snap.rate_5m).unwrap_or(0.0);
-
-        // Average time between shares at current hashrate
-        let avg_share_secs = if current > 0.0 && difficulty > 0 {
-            Some(difficulty as f64 / current)
-        } else {
-            None
-        };
-
         // Elapsed since last share (or since start if no shares yet)
         let elapsed_str = match share_stats.last_found_elapsed_secs {
             Some(e) => format_duration(e),
             None => "?".to_string(),
         };
 
-        let avg_str = match avg_share_secs {
-            Some(s) => format_duration(s),
-            None => "?".to_string(),
-        };
+        let avg_str = average_share_time(&snap, difficulty);
 
         let target_val = 0xFFFFFFFF_u64.checked_div(difficulty).unwrap_or(0);
         let progress = if target_val > 0 && best < u32::MAX {
@@ -977,6 +965,15 @@ fn parse_verify_shares(args: &[String]) -> bool {
 }
 
 
+/// Average time between shares at the current hashrate, marked like the rate
+/// it is computed from.
+fn average_share_time(snap: &HashrateSnapshot, difficulty: u64) -> String {
+    match snap.share_interval(difficulty) {
+        Some((secs, paused)) => format_duration(secs) + if paused { "*" } else { "" },
+        None => "?".to_string(),
+    }
+}
+
 fn format_duration(secs: f64) -> String {
     let secs = secs.max(0.0) as u64;
     if secs < 60 {
@@ -992,6 +989,23 @@ fn format_duration(secs: f64) -> String {
 mod tests {
     use super::*;
     use minertim::pool_connection::parse_cert_fingerprint;
+
+    #[test]
+    fn the_average_share_time_is_marked_with_its_rate() {
+        let mut snap = HashrateSnapshot {
+            state: minertim::miner::MinerState::Mining,
+            rate_1m: Some(100.0),
+            rate_5m: None,
+            rate_10m: None,
+            paused_1m: false,
+            paused_5m: false,
+            paused_10m: false,
+        };
+        assert_eq!(average_share_time(&snap, 9000), "1m30s");
+        snap.paused_1m = true;
+        assert_eq!(average_share_time(&snap, 9000), "1m30s*");
+        assert_eq!(average_share_time(&snap, 0), "?");
+    }
 
     // --- wallet checking -------------------------------------------------
 

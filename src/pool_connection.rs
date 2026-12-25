@@ -455,7 +455,13 @@ pub(crate) struct PoolStatus {
     pub(crate) logged_in: bool,
     pub(crate) job_refused: bool,
     pub(crate) has_job: bool,
+    /// The current job's blob is shorter than `MIN_BLOB_LEN`.
+    pub(crate) job_too_short: bool,
 }
+
+/// The shortest job blob the workers can hash: one that reaches the end of
+/// the 4-byte nonce at offset 39. They skip a job with a shorter one.
+pub(crate) const MIN_BLOB_LEN: usize = 43;
 
 pub struct PoolConnection {
     /// Single shared session: the receiver thread, share submits, and
@@ -503,6 +509,10 @@ pub struct PoolConnection {
     /// only. Not `connected`: that is set before the login, and stays set
     /// after a failed login or a donation relogin has dropped the stream.
     logged_in: AtomicBool,
+    /// Bumped each time mining is interrupted, so that the stats loop also
+    /// learns of a pause that began and ended between two of its samples.
+    /// Status display only.
+    interruptions: AtomicU64,
     request_id: AtomicU64,
     /// Which TCP connection `stream` currently holds: bumped by one each time
     /// `connect()` installs a new stream, and **only there**, inside the
@@ -679,6 +689,7 @@ impl PoolConnection {
             job_refused: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             logged_in: AtomicBool::new(false),
+            interruptions: AtomicU64::new(0),
             request_id: AtomicU64::new(1),
             generation: AtomicU64::new(0),
             nicehash_ext: AtomicBool::new(false),
@@ -990,15 +1001,26 @@ impl PoolConnection {
     /// opposite order, so a job missing because of a teardown is never
     /// reported as a live session without one.
     pub(crate) fn status(&self) -> PoolStatus {
-        let (has_job, job_refused) = match self.current_job.lock() {
-            Ok(job) => (job.is_some(), self.job_refused.load(Ordering::SeqCst)),
-            Err(_) => (false, false),
+        let mut status = match self.current_job.lock() {
+            Ok(job) => PoolStatus {
+                logged_in: false,
+                job_refused: self.job_refused.load(Ordering::SeqCst),
+                has_job: job.is_some(),
+                job_too_short: job.as_ref().is_some_and(|j| j.blob.len() < MIN_BLOB_LEN),
+            },
+            Err(_) => PoolStatus::default(),
         };
-        PoolStatus {
-            logged_in: self.logged_in.load(Ordering::SeqCst),
-            job_refused,
-            has_job,
-        }
+        status.logged_in = self.logged_in.load(Ordering::SeqCst);
+        status
+    }
+
+    /// Record that mining is being interrupted. See `interruptions`.
+    pub(crate) fn note_interruption(&self) {
+        self.interruptions.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn interruptions(&self) -> u64 {
+        self.interruptions.load(Ordering::SeqCst)
     }
 
     pub fn submit_share(
@@ -1417,6 +1439,7 @@ impl PoolConnection {
     /// (`note_failed_attempt`). Returns false if we don't have enough info to reconnect.
     fn reconnect(&self) -> bool {
         self.logged_in.store(false, Ordering::SeqCst);
+        self.note_interruption();
         self.connected.store(false, Ordering::SeqCst);
         // Clear the job so workers idle (get_work() -> None) instead of mining and
         // submitting against the connection being torn down.
@@ -1486,6 +1509,7 @@ impl PoolConnection {
             return Err("no pool address recorded".into());
         }
         self.logged_in.store(false, Ordering::SeqCst);
+        self.note_interruption();
         // Drain before switching (xmrig's DonateStrategy uses a similar settle
         // step): clear the current job so workers stop mining and submitting
         // across the reconnect, otherwise in-flight shares are rejected as stale
@@ -1553,6 +1577,7 @@ impl PoolConnection {
             if let Ok(mut current) = self.current_job.lock() {
                 *current = None;
                 self.job_refused.store(true, Ordering::SeqCst);
+                self.note_interruption();
             }
         }
 
@@ -1585,6 +1610,9 @@ impl PoolConnection {
                 hex_encode(&job.target),
             );
             self.log_nicehash_once(&job);
+            if job.blob.len() < MIN_BLOB_LEN {
+                self.note_interruption();
+            }
             if let Ok(mut current) = self.current_job.lock() {
                 *current = Some(Arc::new(job));
                 self.job_refused.store(false, Ordering::SeqCst);
@@ -6032,6 +6060,38 @@ mod tls_tests {
         push("rx/2", "00");
         conn.relogin_as("4donation").expect("relogin");
         assert_eq!(status(&conn), (true, false, false), "a new session has refused nothing");
+    }
+
+    /// Each way the pool side stops the workers bumps the counter once, and
+    /// an ordinary new job does not.
+    #[test]
+    fn every_interruption_is_counted_and_a_usable_job_is_not() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let ok = Reply::Ok(Some("j"));
+        let conn = Arc::new(failover_conn(vec![scripted_pool("a", &[ok, ok, ok], tx)]));
+        let push = |algo: &str, blob_len: usize| {
+            let params = serde_json::json!({
+                "blob": "00".repeat(blob_len), "job_id": "j", "target": "ffffffff",
+                "seed_hash": "00", "algo": algo,
+            });
+            conn.handle_pool_message(
+                &serde_json::json!({"method": "job", "params": params}).to_string(),
+            );
+        };
+        conn.connect_first("4user").expect("login");
+        push("rx/0", MIN_BLOB_LEN);
+        assert_eq!(conn.interruptions(), 0, "nothing has been interrupted");
+        assert!(!conn.status().job_too_short);
+
+        push("rx/0", MIN_BLOB_LEN - 1);
+        assert_eq!(conn.interruptions(), 1, "a job the workers skip");
+        assert!(conn.status().job_too_short);
+        push("rx/2", MIN_BLOB_LEN);
+        assert_eq!(conn.interruptions(), 2, "a refused job");
+        conn.relogin_as("4donation").expect("relogin");
+        assert_eq!(conn.interruptions(), 3, "a donation relogin");
+        reconnect_within(&conn);
+        assert_eq!(conn.interruptions(), 4, "a reconnect");
     }
 
     /// The pool accepts the TCP connection every time and refuses the login.

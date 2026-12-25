@@ -9792,3 +9792,28 @@ lacked), folded in here. No expectation was stated beforehand. False positives:
 none. Ledger: `git show c9428be:REVIEW_PROC-12c.md`.
 
 **Verification:** documentation only; no build or test was run.
+
+### NET-19 (2026-12-25): Bound each pool TCP connect attempt to 10 s (#105)
+
+**Request:** story #105, filed from the product-manager's proposals.
+`TcpStream::connect` had no timeout, so an unreachable pool could hold startup
+or failover for as long as the system allowed (a code comment recorded 75 s).
+
+**Files:** `src/pool_connection.rs`, `AUDIT.md`, `tasks/NET-19.md`,
+`tasks/README.md`, `CLAUDE.md` (Current task).
+
+**Behaviour:** each resolved address is tried with `connect_timeout` and a 10 s
+limit; the first success wins, otherwise the last error is reported. The
+failover rule, startup attempts, scheme and pin checks, TLS and locking are
+unchanged.
+
+**Verification** (implementer, Sonnet, macOS): release tests lib 281 passed and
+4 ignored, binary 30, CLI 2; clippy with `-D warnings` clean. Break-tests:
+stopping after the first address failed 4 of 5 new tests; the helper passing
+`Duration::MAX` failed the bound test. `scripts/mutants.sh connect_any` gave no
+evidence (its one mutant did not compile).
+
+**Not established:** DNS resolution is still unbounded; the limit is per
+address, so N addresses can take N x 10 s; no test covers what `connect()` plugs
+into the helper, so `|a, _| TcpStream::connect(a)` there passes tests and
+clippy; nothing was tried against a real unreachable host.

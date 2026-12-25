@@ -432,8 +432,8 @@
 
 ## Current task
 
-**PROC-12 — A product-manager agent that proposes user stories.**
-Completed. See [`tasks/PROC-12.md`](tasks/PROC-12.md).
+**NET-19 — Each pool TCP connect attempt is bounded to 10 s (#105).**
+Completed. See [`tasks/NET-19.md`](tasks/NET-19.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

@@ -79,3 +79,4 @@ Newest last.
 - **[MEM-04](MEM-04.md)** — A script to measure peak memory across a seed change (#69). *(Completed)*
 - **[PERF-04](PERF-04.md)** — The native loop reads the dataset with LDNP and PLDL1STRM, now the default (#70). *(Completed)*
 - **[PROC-12](PROC-12.md)** — Add a product-manager agent. *(Completed)*
+- **[NET-19](NET-19.md)** — Bound each pool TCP connect attempt to 10 s (#105). *(Completed)*

@@ -165,7 +165,9 @@
       the test catches it, then runs `scripts/mutants.sh`); researching has
       **`upstream-researcher`** (surveys xmrig, tevador/RandomX, monero and
       pool-side Stratum for candidates, primary sources only — a scout that
-      returns a cited table, not an issue filer). All of them read
+      returns a cited table, not an issue filer); proposing user stories has
+      **`product-manager`** (features a Mac user would want; proposes, does not
+      file). All of them read
       `_shared-context.md`.
 
       **You plan; the implementer writes.** The division is deliberate: the
@@ -430,8 +432,8 @@
 
 ## Current task
 
-**MEM-04 — Peak memory across a seed change measured on macOS (#69).**
-Completed. Median peak footprint fell from 4.70 GB before #91 to 2.78 GB on `main` (M2 Max, 12 threads, n=3, host under load, not the idle host MEM-02 asked for), with no hash mismatches; #69 is left open for the user to close. See [`tasks/MEM-04.md`](tasks/MEM-04.md).
+**PROC-12 — A product-manager agent that proposes user stories.**
+Completed. See [`tasks/PROC-12.md`](tasks/PROC-12.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

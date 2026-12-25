@@ -9758,3 +9758,18 @@ False positives: none. Ledger: `git show 0c1d84f:REVIEW_MEM-04d.md`.
 stated beforehand: no findings. Found: the "Missed" records for rounds 1 and 2
 were wrong (J1), now corrected. False positives: none. Ledger:
 `git show bed3bc0:REVIEW_MEM-04e.md`.
+
+### PROC-12 (2026-12-25): Add a product-manager agent
+
+**Request:** "run the product manager agent to get more stories in". No such
+agent existed, and `CLAUDE.md` says to write one when none fits.
+
+**Files:** `.claude/agents/product-manager.md` (new),
+`.claude/agents/_shared-context.md`, `CLAUDE.md`, `tasks/PROC-12.md` (new),
+`tasks/README.md`, this entry.
+
+**Behaviour:** none in the miner. The agent (Sonnet) proposes user stories with
+acceptance criteria and priority; it does not file issues, decide scope or edit
+files. It has `Bash`, so that last limit is an instruction, not an enforcement.
+
+**Verification:** documentation only; no build or test was run.

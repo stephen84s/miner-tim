@@ -10053,3 +10053,9 @@ passed in debug and release; `make test` lib 301 (4 ignored), bin 55, CLI 14;
 
 **Not established here:** the tag, the artifacts and publication, which follow
 the merge; no live pool session with a 0.1.4 build.
+
+**Review (Sonnet, pr-reviewer, round 1): PR mergeable; release notes not ready.**
+One major (the notes claimed a faster dataset build, which was never measured),
+two minors (a missing `make run` change; an overstated input check) and a nit,
+all fixed in the notes. Expectation stated beforehand: none. Ledger:
+`git show 54363e9:REVIEW_REL014.md`.

@@ -257,11 +257,6 @@ fn main() {
         let best = miner.get_best_hash_val();
         let share_stats = miner.get_share_stats();
 
-        let fmt_rate = |r: Option<f64>| match r {
-            Some(v) => format!("{:.1}", v),
-            None => "-".to_string(),
-        };
-
         let current = snap.rate_1m.or(snap.rate_5m).unwrap_or(0.0);
 
         // Average time between shares at current hashrate
@@ -334,11 +329,16 @@ fn main() {
             String::new()
         };
 
+        // Shown only when there is more than one pool it could be.
+        let pool_str = match miner.active_pool() {
+            Some(pool) => format!(" | Pool: {}", pool),
+            None => String::new(),
+        };
+
         log::info!(
-            "H/s 1m:{} 5m:{} 10m:{} | Shares: {}/{}{}{}{} (found:{}) | Diff: {} | {} elapsed ({}, avg {}) | {}",
-            fmt_rate(snap.rate_1m),
-            fmt_rate(snap.rate_5m),
-            fmt_rate(snap.rate_10m),
+            "{}{} | Shares: {}/{}{}{}{} (found:{}) | Diff: {} | {} elapsed ({}, avg {}) | {}{}",
+            snap.state.line_prefix(),
+            snap.rates(),
             accepted,
             rejected,
             lost_str,
@@ -350,6 +350,7 @@ fn main() {
             share_label,
             avg_str,
             progress,
+            pool_str,
         );
     }
 

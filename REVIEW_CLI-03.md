@@ -19,7 +19,7 @@ mid-run: nothing logged, child left a zombie, assertion gone, the last word in t
 Fix: try_wait in the 10 s stats loop (which only runs once mining has started), or document it.
 
 ### Minor 2: `--keep-awake 0` / `--keep-awake 1` silently sets the thread count (reproduced; clamp read in code)
-Both are accepted: keep-awake ON, the value becomes [threads], and miner.rs:205 clamps 0 to 1. So `0` (meant
+Both are accepted with keep-awake ON (run). That the value becomes [threads], and that miner.rs:205 clamps 0 to 1, is from reading check_args and miner.rs. So `0` (meant
 "off") or `1` (meant "on") gives keep-awake on and ONE mining thread. `on`, `off`, `=off` are refused (exit 2),
 with messages that do not say the flag takes no value. The other switches take on|off/1/0, which invites this.
 Help does say "takes no value". Fix: refuse a 0/1 positional right after the flag, or accept a value.
@@ -28,16 +28,16 @@ Help does say "takes no value". Fix: refuse a 0/1 positional right after the fla
 - `--help` says battery is "not covered". By the caffeinate man page only `-s` is AC-only; `-i` is not limited.
   The wording is cautious, not proven; README "do not rely on it" is fine. Battery not tested.
 - `MINERTIM_KEEP_AWAKE=on` (or `KEEP_AWAKE=on`) written in mining.conf is ignored with no message: make does not
-  export it (checked with a minimal makefile, not the real one). README does not say "shell environment only".
+  export it (checked with a minimal makefile, not the real one). AUDIT says there is no mining.conf key; the README does not.
 - The four macOS-only tests run in no CI job (disclosed in AUDIT and tasks file; verified, verify-jit is --lib).
 
 ## Verified
 - Release suite, macOS: lib 283 passed / 4 ignored, bin 52, CLI 13. clippy -D warnings clean.
-- Exit paths: SIGTERM, SIGINT, SIGKILL, SIGHUP, process-group SIGINT during login: miner and child both gone.
+- Exit paths: SIGTERM, SIGINT, SIGKILL, SIGHUP, process-group SIGINT, during login only (not while mining): miner and child both gone.
   Failed initialize left no new caffeinate of mine.
 - Refused assertion (sandbox-exec denying powerd and IOKit): caffeinate exits 1, miner warns once. Acquire
   failure does not go unnoticed in this case.
-- `MINERTIM_KEEP_AWAKE=on make run POOL=127.0.0.1` turns it on (AUDIT lists this as not run; it now has been).
+- `MINERTIM_KEEP_AWAKE=on make run POOL=127.0.0.1` turns it on (AUDIT lists this as not run; it now has been, re-run on the clean tree).
 - Keep-awake tests 10/10 passes under 16 `yes` processes. Caffeinates left afterwards are `-i -t 300` or older,
   none with this PR's arguments.
 - Break tests (each failed at least one test; sources restored, tree clean): -w replaced by -t 30, no -i, no -s,

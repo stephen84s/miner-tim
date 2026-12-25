@@ -2,7 +2,7 @@
 
 *Not an agent. Reference material every agent in this directory reads — the
 reviewers (`jit-reviewer`, `ci-reviewer`, `pr-reviewer`) and the implementers
-(`rust-implementer`, `audit-writer`, `break-tester`) the scout
+(`rust-implementer`, `audit-writer`, `break-tester`), the scout
 (`upstream-researcher`) and the `product-manager` alike. Keep the lessons here; keep each
 agent's file about its own scope.*
 

@@ -29,13 +29,15 @@ offer their users, citing official docs only.
    `mining.conf.example`, the `Makefile` and `src/bin/minertim.rs`, and `grep`
    `src/`. Cite what it does today as `file:line`.
 2. **Check it is not already tracked or settled**: `gh issue list --state all
-   --limit 100`, and `grep -n -i <keyword> AUDIT.md`. Open issues are not new
+   --limit 500`, and `grep -n -i <keyword> AUDIT.md`. Open issues are not new
    stories. `AUDIT.md`'s "Not established" paragraphs are a good source.
 3. **Reproduce a claimed defect** where that is cheap and safe. Never connect to
    a real pool, start mining, or run anything that loads the machine for more
    than a few seconds. A defect you inferred from reading is "inferred".
-4. **Check it can be finished here**: implementable and testable in this repo on
-   macOS aarch64 and in its CI, with no new paid service or account.
+4. **Check it can be finished here**: implementable in this repo and testable on
+   macOS aarch64, with no new paid service or account. Say when CI cannot
+   exercise it: the full `cargo test` runs only on x86_64 Linux, and the macOS
+   job runs only the JIT gate.
 
 ## Out of scope
 

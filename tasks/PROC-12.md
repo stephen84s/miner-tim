@@ -2,7 +2,7 @@
 
 **Status:** Completed
 
-`.claude/agents/product-manager.md` proposes user stories for the backlog. It does not file issues or edit files (by instruction; it has `Bash`).
+`.claude/agents/product-manager.md` proposes user stories for the backlog. It does not file issues or edit files (both by instruction; it has `Bash`).
 
 ---
 

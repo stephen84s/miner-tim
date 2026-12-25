@@ -13,13 +13,21 @@ fn main() {
         .init();
 
     let args: Vec<String> = std::env::args().collect();
+    let help = args.iter().any(|a| a == "--help" || a == "-h");
 
-    if args.len() < 3 || args.iter().any(|a| a == "--help" || a == "-h") {
+    // Before the usage checks: `--version` is valid as the only argument.
+    if !help && version_requested(&args) {
+        println!("minertim {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    if args.len() < 3 || help {
         eprintln!("MinerTim - Monero (XMR) CPU miner (pure Rust, rx/0 full mode)");
         eprintln!();
         eprintln!("Usage: {} <pool:port|stratum+tcp://pool:port|stratum+ssl://pool:port> <wallet> [threads] [--donate-level N] [--native-loop on|off]", args[0]);
         eprintln!("       {:width$}  [--verify-shares on|off] [--tls-fingerprint <sha256-hex>[,<sha256-hex>...]]", "", width = args[0].len());
         eprintln!("       {:width$}  [--pass <s>] [--rig-id <s>] [--backup-pool <addr>]...", "", width = args[0].len());
+        eprintln!("       {:width$}  [--version]", "", width = args[0].len());
         eprintln!();
         eprintln!("Examples:");
         eprintln!("  {} monerohash.com:9999 4...address 4", args[0]);
@@ -46,6 +54,7 @@ fn main() {
         eprintln!("  --rig-id <s>      Rig identifier sent at login (default: not sent).");
         eprintln!("                    Also MINERTIM_RIG_ID. Neither is sent during donation time.");
         eprintln!("                    An empty value is ignored with a warning.");
+        eprintln!("  --version         Print the version and exit.");
         eprintln!("  --backup-pool <addr>  Pool to fail over to, written like <pool:port>. Repeat it");
         eprintln!("                    for several, in order. After 3 failed reconnects in a row");
         eprintln!("                    the miner moves to the next pool, wrapping around, and");
@@ -101,12 +110,15 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(2);
     }
+    let threads = match check_args(&args) {
+        Ok(threads) => threads.unwrap_or_else(minertim::miner::recommended_thread_count),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
     let pool = &args[1];
     let wallet = &args[2];
-    let threads: u32 = args.get(3)
-        .filter(|s| !s.starts_with('-'))
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(minertim::miner::recommended_thread_count);
     let donate_level = parse_donate_level(&args);
     let tls_fingerprint = match parse_tls_fingerprint(&args) {
         Ok(f) => f,
@@ -148,6 +160,7 @@ fn main() {
     // suppresses it. The warnings below fire only in the non-default direction,
     // so at that level the state is again inferable from the absence of a line.
     // Anyone running at warn should read the switch back from their own config.
+    log::info!("MinerTim {}", env!("CARGO_PKG_VERSION"));
     log::info!("{}", startup_state_line(native_loop, verify_shares, cfg!(target_arch = "aarch64")));
 
     let mut miner = Miner::new(mining_active.clone());
@@ -336,6 +349,102 @@ fn check_positionals(args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The options that take a value, as `--flag value` or `--flag=value`.
+const VALUE_OPTIONS: [&str; 7] = [
+    "--donate-level",
+    "--native-loop",
+    "--verify-shares",
+    "--tls-fingerprint",
+    "--pass",
+    "--rig-id",
+    "--backup-pool",
+];
+
+/// Whether `--version` appears other than as another option's value.
+fn version_requested(args: &[String]) -> bool {
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        if arg == "--version" {
+            return true;
+        }
+        if VALUE_OPTIONS.contains(&arg.as_str()) {
+            rest.next();
+        }
+    }
+    false
+}
+
+/// Refuse unknown options, extra positionals, and a thread count or donate
+/// level that does not parse. Returns the thread count, if one was given.
+///
+/// Every value option consumes the next argument whatever it looks like, as
+/// each of the option parsers does. The messages never repeat a value: it may
+/// be a password.
+fn check_args(args: &[String]) -> Result<Option<u32>, String> {
+    let check_donate_level = |value: &str| {
+        if value.is_empty() || value.parse::<u8>().is_ok() {
+            Ok(())
+        } else {
+            Err("Usage error: --donate-level needs a whole number from 0 to 255. See --help."
+                .to_string())
+        }
+    };
+
+    let mut threads = None;
+    let mut positionals = 0;
+    let mut rest = args.iter().enumerate().skip(1);
+    while let Some((i, arg)) = rest.next() {
+        if VALUE_OPTIONS.contains(&arg.as_str()) {
+            let value = rest.next();
+            if arg == "--donate-level" {
+                check_donate_level(value.map_or("", |(_, v)| v))?;
+            }
+            continue;
+        }
+        if let Some((name, value)) = arg.split_once('=')
+            && VALUE_OPTIONS.contains(&name)
+        {
+            if name == "--donate-level" {
+                check_donate_level(value)?;
+            }
+            continue;
+        }
+        if matches!(arg.as_str(), "--help" | "-h" | "--version") {
+            continue;
+        }
+        if arg.starts_with("--") {
+            let name = arg.split(|c: char| c == '=' || c.is_whitespace()).next().unwrap_or("");
+            return Err(format!(
+                "Usage error: unknown option {}. See --help.",
+                name.escape_debug()
+            ));
+        }
+        // A value may be attached to a short option, so none of it is printed.
+        if arg.starts_with('-') {
+            return Err(format!("Usage error: argument {i} is an unknown option. See --help."));
+        }
+
+        positionals += 1;
+        match positionals {
+            1 | 2 => {}
+            3 if arg.is_empty() => eprintln!(
+                "warning: the thread count is empty - ignoring it; the default applies."
+            ),
+            3 => {
+                threads = Some(arg.parse().map_err(|_| {
+                    "Usage error: the thread count is not a whole number. See --help.".to_string()
+                })?);
+            }
+            _ => {
+                return Err("Usage error: too many arguments; only <pool>, <wallet> and \
+                            [threads] are positional. See --help."
+                    .to_string());
+            }
+        }
+    }
+    Ok(threads)
 }
 
 /// Parse `--donate-level N` or `--donate-level=N` from the args, defaulting to
@@ -791,6 +900,131 @@ fn format_duration(secs: f64) -> String {
 mod tests {
     use super::*;
     use minertim::pool_connection::parse_cert_fingerprint;
+
+    // --- argument checking -----------------------------------------------
+
+    fn checked(extra: &[&str]) -> Result<Option<u32>, String> {
+        let mut all = vec!["minertim", "pool:1", "wallet"];
+        all.extend_from_slice(extra);
+        check_args(&argv(&all))
+    }
+
+    #[test]
+    fn every_known_option_is_accepted_in_both_forms() {
+        for flag in VALUE_OPTIONS {
+            assert_eq!(checked(&[flag, "1"]), Ok(None), "{flag}");
+            assert_eq!(checked(&[&format!("{flag}=1")]), Ok(None), "{flag}=");
+            // Missing and empty values are the parsers' business.
+            assert_eq!(checked(&[flag]), Ok(None), "{flag} bare");
+            assert_eq!(checked(&[flag, ""]), Ok(None), "{flag} empty");
+            assert_eq!(checked(&[&format!("{flag}=")]), Ok(None), "{flag}= empty");
+        }
+        assert_eq!(checked(&["--help", "-h", "--version"]), Ok(None));
+    }
+
+    #[test]
+    fn a_value_is_consumed_whatever_it_looks_like() {
+        for flag in VALUE_OPTIONS.into_iter().filter(|f| *f != "--donate-level") {
+            assert_eq!(checked(&[flag, "-x"]), Ok(None), "{flag}");
+            assert_eq!(checked(&[flag, "extra", "4"]), Ok(Some(4)), "{flag}");
+        }
+    }
+
+    #[test]
+    fn the_third_positional_is_the_thread_count_wherever_it_is() {
+        assert_eq!(checked(&[]), Ok(None));
+        assert_eq!(checked(&["4"]), Ok(Some(4)));
+        assert_eq!(checked(&["4", "--pass", "p"]), Ok(Some(4)));
+        assert_eq!(checked(&["--pass", "p", "4"]), Ok(Some(4)));
+        assert_eq!(checked(&["--pass=p", "4"]), Ok(Some(4)));
+        assert_eq!(checked(&[""]), Ok(None));
+    }
+
+    #[test]
+    fn a_bad_thread_count_or_extra_positional_is_refused_without_being_echoed() {
+        for extra in [
+            &["s3cret"][..],
+            &[" "],
+            &["--pass", "p", "s3cret"],
+            &["4", "s3cret"],
+            &["", "4"],
+        ] {
+            let e = checked(extra).expect_err(&format!("{extra:?}"));
+            assert!(!e.contains("s3cret"), "{extra:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_option_is_named_without_its_value() {
+        for (arg, shown) in [
+            ("--paswd", "--paswd"),
+            ("--paswd=s3cret", "--paswd"),
+            ("--pass s3cret", "--pass"),
+            ("--help=s3cret", "--help"),
+            ("--version=s3cret", "--version"),
+            ("--a\u{1b}b", "--a\\u{1b}b"),
+        ] {
+            let e = checked(&[arg]).expect_err(arg);
+            assert!(e.contains(&format!("unknown option {shown}.")), "{arg:?}: {e}");
+            assert!(!e.contains("s3cret"), "{arg:?}: {e}");
+        }
+        for arg in ["-ps3cret", "-p=s3cret", "-s3cret", "-"] {
+            let e = checked(&[arg]).expect_err(arg);
+            assert_eq!(
+                e, "Usage error: argument 3 is an unknown option. See --help.",
+                "{arg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_donate_level_that_is_not_a_u8_is_refused_without_being_echoed() {
+        for value in ["abc7", "256", "-1", "5%", " "] {
+            for extra in [
+                vec!["--donate-level".to_string(), value.to_string()],
+                vec![format!("--donate-level={value}")],
+            ] {
+                let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+                let e = checked(&extra).expect_err(&format!("{extra:?}"));
+                assert!(e.contains("--donate-level"), "{e}");
+                assert!(value == " " || !e.contains(value), "{e}");
+            }
+        }
+        // A good later occurrence does not excuse a bad earlier one.
+        assert!(checked(&["--donate-level", "x", "--donate-level", "5"]).is_err());
+        for value in ["0", "1", "100", "255"] {
+            assert_eq!(checked(&["--donate-level", value]), Ok(None), "{value}");
+        }
+    }
+
+    #[test]
+    fn version_is_seen_unless_it_is_another_options_value() {
+        let seen = |items: &[&str]| version_requested(&argv(items));
+        assert!(seen(&["minertim", "--version"]));
+        assert!(seen(&["minertim", "pool:1", "--version"]));
+        assert!(seen(&["minertim", "pool:1", "wallet", "--pass=p", "--version"]));
+        assert!(!seen(&["minertim"]));
+        assert!(!seen(&["--version"]));
+        for flag in VALUE_OPTIONS {
+            assert!(!seen(&["minertim", "pool:1", "wallet", flag, "--version"]), "{flag}");
+        }
+    }
+
+    /// The argument shapes the Makefile `run` target builds: pool, wallet,
+    /// optional threads, then each flag whose key is set. PASS and
+    /// BACKUP_POOLS go through the environment.
+    #[test]
+    fn every_make_run_shape_is_accepted() {
+        assert_eq!(checked(&[]), Ok(None));
+        let flags = [
+            "--donate-level", "5", "--native-loop", "off", "--verify-shares", "on",
+            "--tls-fingerprint", "ab,cd", "--rig-id", "-my rig",
+        ];
+        assert_eq!(checked(&flags), Ok(None));
+        let mut with_threads = vec!["8"];
+        with_threads.extend_from_slice(&flags);
+        assert_eq!(checked(&with_threads), Ok(Some(8)));
+    }
 
     // --- --tls-fingerprint -----------------------------------------------
     // This function was split from `parse_tls_fingerprint` "so the environment

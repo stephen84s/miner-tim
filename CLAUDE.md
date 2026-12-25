@@ -432,8 +432,8 @@
 
 ## Current task
 
-**CLI-03 — Optional keep-awake while mining (#107).**
-Completed. See [`tasks/CLI-03.md`](tasks/CLI-03.md).
+**DOCS-01 — Instructions for the downloaded release (#108).**
+Completed. See [`tasks/DOCS-01.md`](tasks/DOCS-01.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

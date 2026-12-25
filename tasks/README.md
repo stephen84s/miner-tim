@@ -83,3 +83,4 @@ Newest last.
 - **[NET-19](NET-19.md)** — Bound each pool TCP connect attempt to 10 s (#105). *(Completed)*
 - **[CLI-02](CLI-02.md)** — Refuse the placeholder wallet; warn on a suspicious one (#104). *(Completed)*
 - **[CLI-03](CLI-03.md)** — Optional keep-awake while mining (#107). *(Completed)*
+- **[DOCS-01](DOCS-01.md)** — Instructions for the downloaded release (#108). *(Completed)*

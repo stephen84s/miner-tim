@@ -10080,3 +10080,8 @@ local port reported connection refused.
 
 **Not established:** a live pool session with this build, so its supportxmr login
 is untested; a browser download and the Gatekeeper prompt.
+
+**Review (Sonnet, pr-reviewer, round 1): mergeable**, no inaccurate statement;
+one optional nit (no separate `tasks/RELEASE-04` file; this is recorded under
+`RELEASE-03`'s). Expectation stated beforehand: none. Ledger:
+`git show 70e3062:REVIEW_REL04.md`, local branch `rel-0.1.4-record` only.

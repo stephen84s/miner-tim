@@ -2,7 +2,7 @@
 
 **Status:** Completed
 
-Each address a pool name resolves to is tried with a 10 s limit. DNS resolution stays unbounded, and no test covers the call site itself.
+Each address a pool name resolves to is tried with a 10 s limit. A test shows startup giving up on a hanging pool and reaching the backup. DNS resolution stays unbounded.
 
 ---
 

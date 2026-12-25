@@ -9807,13 +9807,26 @@ limit; the first success wins, otherwise the last error is reported. The
 failover rule, startup attempts, scheme and pin checks, TLS and locking are
 unchanged.
 
-**Verification** (implementer, Sonnet, macOS): release tests lib 281 passed and
-4 ignored, binary 30, CLI 2; clippy with `-D warnings` clean. Break-tests:
-stopping after the first address failed 4 of 5 new tests; the helper passing
-`Duration::MAX` failed the bound test. `scripts/mutants.sh connect_any` gave no
-evidence (its one mutant did not compile).
+**Verification** (implementer, Sonnet, macOS): release tests lib 283 passed and
+4 ignored, binary 30, CLI 2, five runs; clippy with `-D warnings` clean.
+`startup_gives_up_on_a_hanging_pool_and_reaches_the_backup` uses a loopback
+listener with a full accept queue (a probe must time out first) and a 1 s limit,
+and passed 20 of 20 runs. Break-tests: a plain `TcpStream::connect` at the call
+site, as a path or inside a closure, failed it; `Duration::MAX` in the helper, a
+75 s field default and stopping after the first error each failed a test.
+`scripts/mutants.sh connect_any` gave no evidence on the first version (its one
+mutant did not compile) and was not re-run.
 
 **Not established:** DNS resolution is still unbounded; the limit is per
-address, so N addresses can take N x 10 s; no test covers what `connect()` plugs
-into the helper, so `|a, _| TcpStream::connect(a)` there passes tests and
-clippy; nothing was tried against a real unreachable host.
+address, so N addresses can take N x 10 s per attempt (three attempts 5 s apart
+come to about 45 s for one unreachable address and 105 s for three, before DNS,
+TLS and login; computed, not measured); mid-session failover against a hanging
+pool has no test of its own; nothing was tried against a real unreachable host.
+
+**Review (Sonnet, pr-reviewer, round 1): no blocker or major.** Expectation
+stated beforehand: mergeable, the call-site test gap and possibly the failover
+criterion as minors. Found: #105's "a local test shows failover within the
+bound" was not met and not disclosed, the untested call site, and two nits (the
+failover total; an old comment still naming `TcpStream::connect`, left as
+history). The two minors are fixed in `f6483e1`. False positives: none. Ledger:
+`git show fb62149:REVIEW_NET-19.md`.

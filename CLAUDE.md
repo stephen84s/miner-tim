@@ -432,8 +432,8 @@
 
 ## Current task
 
-**RELEASE-03 — Version 0.1.4 (#109).**
-Completed. See [`tasks/RELEASE-03.md`](tasks/RELEASE-03.md).
+**BENCH-03 — Nine-hour benchmark sweep (#68, #69, #70).**
+Completed. See [`tasks/BENCH-03.md`](tasks/BENCH-03.md).
 
 Every task has its own file in [`tasks/`](tasks/), newest last in
 [`tasks/README.md`](tasks/README.md). The matching `AUDIT.md` entry is the

@@ -45,7 +45,7 @@ cp mining.conf.example mining.conf   # then put your wallet address in it
 make run
 ```
 
-That is the whole setup. The first run spends about 45 seconds building a 2 GB
+That is the whole setup. The first run spends about 40 seconds building a 2 GB
 table in memory before it starts hashing — that is normal and happens once per
 run.
 
@@ -262,15 +262,20 @@ do not rely on it while running on battery. You can check it with
 
 ## How fast is it
 
-Measured on an **Apple M2 Max** (8 performance + 4 efficiency cores, 32 GB RAM),
-plugged in, with Low Power Mode off:
+Measured on a **MacBook Pro (Mac14,5): Apple M2 Max, 8 performance + 4
+efficiency cores, 32 GB RAM**, plugged in, with Low Power Mode off:
 
 | | |
 |---|---|
 | Peak hashrate | ~5,470 H/s |
 | Sustained over 8 hours | ~5,280 H/s |
-| Startup delay | ~45 seconds to build the 2 GB table |
+| Benchmark, 11 threads, quiet machine | ~5,370 H/s |
+| Startup delay | ~38 seconds to build the 2 GB table |
 | On battery, Low Power Mode on | ~3,800 H/s (about 20% slower) |
+
+The benchmark and startup figures are from 27 December 2026 (version 0.1.4,
+macOS 26.7.3, Rust 1.97.1). The benchmark has no pool or network, so live mining
+will not match it exactly. The other rows are from earlier runs.
 
 Three things matter more than they look:
 
@@ -285,7 +290,7 @@ default.
 you lose about 20%.
 
 **The first minute reads low.** The hashrate shown is an average that includes
-the 45-second startup, so it climbs for a minute or two before settling. Nothing
+the startup table build, so it climbs for a minute or two before settling. Nothing
 is warming up — the average is just catching up.
 
 ## Which platforms are tested

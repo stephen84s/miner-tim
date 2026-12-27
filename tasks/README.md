@@ -86,3 +86,4 @@ Newest last.
 - **[DOCS-01](DOCS-01.md)** — Instructions for the downloaded release (#108). *(Completed)*
 - **[CLI-04](CLI-04.md)** — The stats line says why it is not hashing (#106). *(Completed)*
 - **[RELEASE-03](RELEASE-03.md)** — Version 0.1.4 (#109). *(Completed)*
+- **[BENCH-03](BENCH-03.md)** — Nine-hour benchmark sweep for #68, #69 and #70. *(Completed)*

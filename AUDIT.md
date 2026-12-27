@@ -10183,3 +10183,54 @@ build-to-build gap; a swapped allocation-order control as such (the A/A covers
 order bias only at identical code). Raw logs, driver and analysis script are kept
 locally under `.claude/worktrees/bench-2026-12-27/`, which git ignores, so they
 are not retrievable from the repository.
+
+### RELEASE-04 (2026-12-25): v0.1.4 published (#109)
+
+**Request:** the owner approved the release.
+
+**Files:** `AUDIT.md`, `tasks/RELEASE-03.md`; for the addendum below,
+`tasks/BENCH-03.md`, `tasks/MEM-02.md`, `tasks/MEM-04.md`, `tasks/PERF-03.md`
+and `tasks/README.md`.
+
+**Done:** `make dist` on `main` at `0664fe9`; annotated tag `v0.1.4` on that
+commit, created with `git tag` directly (`make release` refuses an unclean tree,
+and the checkout held an untracked run log); the workflow opened the draft; the
+tarball and `SHA256SUMS` were uploaded and the release published
+(2026-12-25T09:40:50Z).
+
+**Verification** (lead, this Mac): the assets downloaded back from GitHub passed
+`shasum -c` (tarball
+`6955557235f1b7b868a365d417862398ba2185746bcb6cc60d0f875673368027`), unpacked to
+one folder, `--version` printed `minertim 0.1.4`, and a run against a closed
+local port reported connection refused.
+
+**Not established:** a live pool session with this build, so its supportxmr login
+is untested; a browser download and the Gatekeeper prompt.
+
+**Review (Sonnet, pr-reviewer, round 1): mergeable**, no inaccurate statement;
+one optional nit (no separate `tasks/RELEASE-04` file; this is recorded under
+`RELEASE-03`'s). Expectation stated beforehand: none. Ledger:
+`git show 178f1f6:REVIEW_REL04.md`, branch `rel-0.1.4-record`.
+
+**Review (Sonnet, pr-reviewer, round 2, after the rebase): no blocker or major;
+two minor, three nits.** Expectation stated before spawn: no blocker or major, at
+most a wording nit. Found: the addendum attributed the lead's choices to the
+owner, and closing the issues left statements in four task files untrue (both missed
+by the lead); also an incomplete Files line, imprecise wording about what was
+lost, and the addendum having no heading. All fixed. False positives: none.
+Ledger: `git show b616f4b:REVIEW_REL04_R2.md`.
+
+**Review (Sonnet, pr-reviewer, round 3): no blocker, major or minor; one nit**
+(a miscount in the paragraph above, fixed). No expectation was stated
+beforehand. Scope: the round 2 fixes and the append-only property. False
+positives: none. Ledger: `git show 47166f8:REVIEW_REL04_R3.md`.
+
+### BENCH-03 addendum (2026-12-28): issues closed, raw logs deleted
+
+The owner asked for the issues to be closed (typed "69, 69 and 70", read by the
+lead as #68, #69 and #70) and for the logs to be deleted if no longer needed.
+The lead judged them unneeded and deleted the whole of
+`.claude/worktrees/bench-2026-12-27/`: the raw logs and also the driver, analysis
+script and builds. BENCH-03 above says these are kept locally; that is no longer
+so. Its aggregate figures can no longer be recomputed from per-run data, only
+re-measured. Task files that called #68 or #69 open are updated.

@@ -1,6 +1,6 @@
 # BENCH-03 — Nine-hour sweep for the pending benchmark figures (#68, #69, #70)
 
-**Status:** Completed (issues left for the user to close)
+**Status:** Completed (#68, #69 and #70 closed)
 
 On an M2 Max, the #68 change cut the dataset build from about 41.5 s to 37.1 s on
 quiet pairs (all 60 pairs favoured it; a 2.3 s build-to-build effect limits the

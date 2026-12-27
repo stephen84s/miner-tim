@@ -2,7 +2,7 @@
 
 **Status:** Completed
 
-Version bump and release checks. Tagging and publishing follow the merge.
+Version bump and release checks. v0.1.4 was tagged and published after the merge (`RELEASE-04` in `AUDIT.md`).
 
 ---
 

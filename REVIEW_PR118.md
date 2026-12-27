@@ -21,10 +21,11 @@ None.
 - results.jsonl timestamps: nt-aa cycle 59 last sample 19:06:53, nt-ab cycle 59 19:07:23 to 19:09:49,
   final memory block first sample 19:10:19. A 19:07:00 reading is 3 min 19 s before it, so
   "about three minutes before the final memory block" holds.
-- Round 1 reading: ledger 21b7c6c says "lowpowermode 0 on AC now", committed 19:35:57, after the
-  sweep's last sample (19:22:51).
+- Round 1 reading: ledger 21b7c6c says "lowpowermode 0 on AC now", and verifies the end memory block,
+  so it was written after that block finished (19:22:51).
 - AUDIT round 3 paragraph matches the round 3 ledger (tier, verdict, counts, findings, sha). Round 2
-  paragraph's "which nothing supports" matches its ledger.
+  paragraph's "which nothing supports" is read as covering the whole "before and after" claim
+  (round 2: no "before" reading recorded; one "after" reading exists). Not counted as a finding.
 - README rewrap changes no words.
 - tasks/BENCH-03.md, tasks/README.md, CLAUDE.md: no matching text on the Low Power Mode reading.
 - Entry absent from origin/main, so in-place edits are allowed. No REVIEW_ file tracked at 7e25934.
@@ -35,7 +36,8 @@ None.
 - "No expectation was sealed". CI status and PR body. Benchmarks not rerun.
 
 ## Follow-up for the lead
-Delete this file before merge (record its sha in the AUDIT entry as for earlier rounds).
+Add a "Review (Sonnet, pr-reviewer, round 4)" paragraph with this ledger's sha to the AUDIT entry,
+then delete this file before merge.
 
 ## Verdict
 No blocker, no major, no minor. Mergeable once CI is green.

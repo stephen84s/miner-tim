@@ -67,7 +67,7 @@ Newest last.
 - **[TEST-02](TEST-02.md)** — ISUB_R imm32 = 0x80000000 (upstream RandomX#326) pinned on both arms and in the gate (#71). *(Completed)*
 - **[NET-13](NET-13.md)** — Keep the pool's nonce byte 42 in NiceHash mode (#66). *(Completed)*
 - **[TEST-04](TEST-04.md)** — The #41 stale-share tests wait for the channel to disconnect instead of a 200 ms quiet window (#76). *(Completed)*
-- **[PERF-03](PERF-03.md)** — Precompute the IMUL_RCP reciprocal and prefetch the mix block for dataset builds (#68; #68 stays open). *(Completed)*
+- **[PERF-03](PERF-03.md)** — Precompute the IMUL_RCP reciprocal and prefetch the mix block for dataset builds (#68). *(Completed)*
 - **[TEST-03](TEST-03.md)** — The native loop is compared against the interpreter for ISUB_R imm32 = 0x80000000 (#78). *(Completed)*
 - **[NET-15](NET-15.md)** — The #44 fairness test waits for a parked submitter instead of a 100 ms sleep (#84). *(Completed)*
 - **[MEM-02](MEM-02.md)** — Free the previous seed's dataset before building the next (#69; measured later, see MEM-04). *(Completed)*

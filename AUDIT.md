@@ -10188,7 +10188,9 @@ are not retrievable from the repository.
 
 **Request:** the owner approved the release.
 
-**Files:** `AUDIT.md`, `tasks/RELEASE-03.md`.
+**Files:** `AUDIT.md`, `tasks/RELEASE-03.md`; for the addendum below,
+`tasks/BENCH-03.md`, `tasks/MEM-02.md`, `tasks/MEM-04.md`, `tasks/PERF-03.md`
+and `tasks/README.md`.
 
 **Done:** `make dist` on `main` at `0664fe9`; annotated tag `v0.1.4` on that
 commit, created with `git tag` directly (`make release` refuses an unclean tree,
@@ -10210,8 +10212,20 @@ one optional nit (no separate `tasks/RELEASE-04` file; this is recorded under
 `RELEASE-03`'s). Expectation stated beforehand: none. Ledger:
 `git show 178f1f6:REVIEW_REL04.md`, branch `rel-0.1.4-record`.
 
-**Appended to BENCH-03 (2026-12-28): raw logs deleted; issues closed.** At the
-owner's request, #68, #69 and #70 were closed, and
-`.claude/worktrees/bench-2026-12-27/` was deleted: the raw logs, driver, analysis
-script and builds. BENCH-03 above says they are kept locally; that is no longer
-so. Its per-run figures can no longer be re-derived, only re-measured.
+**Review (Sonnet, pr-reviewer, round 2, after the rebase): no blocker or major;
+two minor, three nits.** Expectation stated before spawn: no blocker or major, at
+most a wording nit. Found: the addendum attributed the lead's choices to the
+owner, and closing the issues left four task-file statements untrue (both missed
+by the lead); also an incomplete Files line, imprecise wording about what was
+lost, and the addendum having no heading. All fixed. False positives: none.
+Ledger: `git show b616f4b:REVIEW_REL04_R2.md`.
+
+### BENCH-03 addendum (2026-12-28): issues closed, raw logs deleted
+
+The owner asked for the issues to be closed (typed "69, 69 and 70", read by the
+lead as #68, #69 and #70) and for the logs to be deleted if no longer needed.
+The lead judged them unneeded and deleted the whole of
+`.claude/worktrees/bench-2026-12-27/`: the raw logs and also the driver, analysis
+script and builds. BENCH-03 above says these are kept locally; that is no longer
+so. Its aggregate figures can no longer be recomputed from per-run data, only
+re-measured. Task files that called #68 or #69 open are updated.

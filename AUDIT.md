@@ -10059,3 +10059,127 @@ One major (the notes claimed a faster dataset build, which was never measured),
 two minors (a missing `make run` change; an overstated input check) and a nit,
 all fixed in the notes. Expectation stated beforehand: none. Ledger:
 `git show 54363e9:REVIEW_REL014.md`.
+
+### BENCH-03 (2026-12-27): Nine-hour benchmark sweep for the pending figures (#68, #69, #70)
+
+**Request:** the user asked for the pending benchmark runs, for 8 hours or more,
+then for the README to be updated with the new figures and the machine details.
+
+**Machine:** MacBook Pro Mac14,5, Apple M2 Max (8 performance + 4 efficiency),
+32 GB, macOS 26.7.3, rustc 1.97.1, on AC power, Low Power Mode off. Run
+2026-12-27 10:04 to 19:22 local, under `caffeinate -dimsu`, one benchmark at a time.
+
+**Files:** `README.md`, `AUDIT.md`, `tasks/BENCH-03.md`, `tasks/README.md`,
+`CLAUDE.md` (Current task). No source or script change.
+
+**Method.** A throwaway driver cycled, alternating order each cycle:
+- #68: `benches/fullmode.rs` built at `c799f83^` (before) and `c799f83` (after),
+  run as `1 1 0`; the figure is its "dataset ready in" line (cache init plus
+  dataset generation).
+- #70: `benches/nativeloop_ab.rs --arms nt 11 12 256` at `0664fe9` (A: eight LDR,
+  B: LDNP), and an A/A control: the same bench with arm A's `dataset_nt` patched
+  to `true` in a temporary worktree, so both arms are LDNP.
+- #69: `scripts/measure-seed-rss.py --reps 3` at mid-sweep and at the end.
+
+**Quiet rule, written before any timing was read:** every sample (start, every
+20 s, end) shows non-benchmark CPU below 100% of one core, no Time Machine backup,
+no thermal warning, AC power. All and quiet-only results are both reported; no
+other exclusions. 240 timed units, 65 quiet, none exited non-zero. Time Machine
+backups recurred until 19:00: of the 133 timed units starting from 14:05, 68 were
+not quiet, 55 of those with a backup running. Early on the host was also busy (two booted iOS Simulators, `ReportCrash`, a storage
+scan, a browser). At the user's request the simulators were shut down (13:59), the
+storage extension stopped (14:03), and Brave and Orca quit (14:04). No unit
+before 14:00 was quiet.
+
+**#68: dataset build, before minus after (seconds)**
+
+| Set | Pairs | Mean (95% CI) | Median | Range | Median before / after |
+|---|---|---|---|---|---|
+| All | 60 | 4.49 (4.24 to 4.73) | 4.35 | 0.60 to 7.60 | 41.9 / 37.6 |
+| Quiet | 14 | 4.34 (4.18 to 4.49) | 4.35 | 3.80 to 4.80 | 41.45 / 37.1 |
+
+All 60 pairs favoured the change (median 10% of the build time, quiet 10.5%). The
+two arms are whole commits, so this covers the precomputed reciprocal and the
+prefetch together. **Caveat on the size:** two builds of `main` with identical
+library source (the #70 A/B and A/A binaries, differing by one bench line)
+reported quiet dataset times of 38.1-38.9 s and 35.9-36.4 s, a consistent gap of
+about 2.3 s. The cause is not established. The direction of #68 is consistent, but
+its 4.35 s should not be read as precise: a binary-to-binary effect of a couple of
+seconds exists here. #68's criterion (before and after, interleaved, n >= 3 each,
+same machine) is met.
+
+**#70: paired diff per run, (B - A) / A, percent**
+
+| Arms | Set | Runs | 11 threads, mean (95% CI) | 11T positive | 1 thread, mean (95% CI) |
+|---|---|---|---|---|---|
+| LDR vs LDNP | All | 60 | +1.45 (+1.10 to +1.80) | 56 | +0.17 (-0.04 to +0.39) |
+| LDR vs LDNP | Quiet | 16 | +1.02 (+0.86 to +1.18) | 16 | +0.23 (+0.18 to +0.27) |
+| A/A control | All | 60 | +0.26 (-0.06 to +0.58) | 35 | +0.08 (-0.08 to +0.25) |
+| A/A control | Quiet | 15 | -0.02 (-0.15 to +0.10) | 6 | +0.06 (+0.02 to +0.10) |
+
+LDR vs LDNP minus A/A (Welch, computed after the run): 11 threads +1.19 (+0.71 to
++1.67) all, +1.04 (+0.85 to +1.23) quiet; 1 thread +0.09 (-0.18 to +0.36) all,
++0.16 (+0.10 to +0.22) quiet. This supplies the A/A control PERF-04 lacked and
+agrees with its 11-thread +0.90%. It does **not** reproduce PERF-04's one-thread
++1.76%. The quiet one-thread control is itself slightly above zero. The intervals
+treat runs as independent and use normal-range t values.
+
+**Benchmark hashrate, LDNP arms, quiet runs:** 11 threads median about 5,372 H/s
+(5,342 to 5,393); 1 thread about 594 H/s. All runs, A/B: median 5,141 (4,305 to 5,390).
+
+**#69: peak memory footprint across a seed change, 12 threads, median of 3**
+
+| Block | before #91 | after #91 | `main` |
+|---|---|---|---|
+| Mid (14:35, Time Machine running throughout) | 4,963,012,496 | 2,780,498,296 | 2,784,610,680 |
+| End (19:10, no backup) | 4,965,224,336 | 2,782,579,064 | 2,782,562,680 |
+
+Median reduction on `main`: about 44% (43.89% mid, 43.96% end). Repeat hashes compared: 4,217 mid and 4,280 end, 0 mismatched at the end and 0 mid. The quiet
+flag is meaningless for these units (the driver counted the miner under test as
+other load). Recounted without it, one sample of the end block exceeded one core
+of other load, against three mid-block; the end block is as near an idle-host
+figure as this session produced. Before the miner started, other load was 36%.
+
+**Startup delay.** The miner's own "Dataset generated in" line, from the #69
+`main` runs: 37.3 to 38.2 s (six runs, 12 threads). The README now says ~38 s.
+
+**README.** Added the machine model, the quiet benchmark figure (~5,370 H/s,
+labelled as a benchmark) and the ~38 s startup. The live-mining peak and 8-hour
+figures are unchanged; this sweep used no pool.
+
+The benchmark binaries were local `target-cpu=native` builds, not the
+`apple-m1` release download. Low Power Mode was not sampled per unit. The lead
+read it as off at 19:07, about three minutes before the final memory block, and
+the round 1 reviewer read it as off after the sweep.
+
+**Review (Opus, jit-reviewer, round 1): no blocker or major; three minor, three
+nits.** Expectation sealed before spawn: no blocker or major, possibly wording on
+caveats. Found: a rounding error (43.9% for 43.96%), recurring backups described
+as early only, unlabelled live-mining README rows, and two missing conditions
+(build flags, Low Power Mode sampling), all fixed. Left as it was, predating this
+change: README's "about 20% slower" on battery is 28% below the ~5,280 row and
+matches an older baseline. False positives: none. Ledger:
+`git show 21b7c6c:REVIEW_PR118.md`.
+
+**Review (Sonnet, pr-reviewer, round 2): no blocker or major; one minor, one
+nit.** No expectation was sealed. Found: the round 1 fix claimed Low Power Mode
+was read before and after, which nothing supports (corrected above), and the
+README tied the native build only to the new figures. Missed by round 1: nothing
+(the minor came from its fix). False positives: none. Ledger:
+`git show b55f856:REVIEW_PR118.md`.
+
+**Review (Sonnet, pr-reviewer, round 3): no blocker or major; two minor, one
+nit.** No expectation was sealed. Found: the round 2 fix put the 19:07 reading
+inside the final memory block, which began at 19:10, and called it the only
+reading when round 1 had taken one too (both corrected above), and uneven README
+wrapping. False positives: none. Ledger: `git show c4be0ea:REVIEW_PR118.md`.
+
+**Review (Sonnet, pr-reviewer, round 4): no blocker, major or minor.** No
+expectation was sealed. Scope: the round 3 fix only. False positives: none.
+Ledger: `git show 92dc8e1:REVIEW_PR118.md`.
+
+**Not established:** other machines; any live-pool figure; the cause of the 2.3 s
+build-to-build gap; a swapped allocation-order control as such (the A/A covers
+order bias only at identical code). Raw logs, driver and analysis script are kept
+locally under `.claude/worktrees/bench-2026-12-27/`, which git ignores, so they
+are not retrievable from the repository.

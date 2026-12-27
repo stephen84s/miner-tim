@@ -10174,6 +10174,10 @@ inside the final memory block, which began at 19:10, and called it the only
 reading when round 1 had taken one too (both corrected above), and uneven README
 wrapping. False positives: none. Ledger: `git show c4be0ea:REVIEW_PR118.md`.
 
+**Review (Sonnet, pr-reviewer, round 4): no blocker, major or minor.** No
+expectation was sealed. Scope: the round 3 fix only. False positives: none.
+Ledger: `git show 92dc8e1:REVIEW_PR118.md`.
+
 **Not established:** other machines; any live-pool figure; the cause of the 2.3 s
 build-to-build gap; a swapped allocation-order control as such (the A/A covers
 order bias only at identical code). Raw logs, driver and analysis script are kept

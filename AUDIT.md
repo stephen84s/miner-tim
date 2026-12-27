@@ -10084,8 +10084,9 @@ then for the README to be updated with the new figures and the machine details.
 **Quiet rule, written before any timing was read:** every sample (start, every
 20 s, end) shows non-benchmark CPU below 100% of one core, no Time Machine backup,
 no thermal warning, AC power. All and quiet-only results are both reported; no
-other exclusions. 240 timed units, 65 quiet, none exited non-zero. Early on the
-host was busy (Time Machine, two booted iOS Simulators, `ReportCrash`, a storage
+other exclusions. 240 timed units, 65 quiet, none exited non-zero. Time Machine
+backups recurred until 19:00: of the 133 timed units starting from 14:05, 68 were
+not quiet, 55 of those with a backup running. Early on the host was also busy (two booted iOS Simulators, `ReportCrash`, a storage
 scan, a browser). At the user's request the simulators were shut down (13:59), the
 storage extension stopped (14:03), and Brave and Orca quit (14:04). No unit
 before 14:00 was quiet.
@@ -10133,7 +10134,7 @@ treat runs as independent and use normal-range t values.
 | Mid (14:35, Time Machine running throughout) | 4,963,012,496 | 2,780,498,296 | 2,784,610,680 |
 | End (19:10, no backup) | 4,965,224,336 | 2,782,579,064 | 2,782,562,680 |
 
-Median reduction on `main`: 43.9% in both blocks. Repeat hashes compared: 4,217 mid and 4,280 end, 0 mismatched at the end and 0 mid. The quiet
+Median reduction on `main`: about 44% (43.89% mid, 43.96% end). Repeat hashes compared: 4,217 mid and 4,280 end, 0 mismatched at the end and 0 mid. The quiet
 flag is meaningless for these units (the driver counted the miner under test as
 other load). Recounted without it, one sample of the end block exceeded one core
 of other load, against three mid-block; the end block is as near an idle-host
@@ -10145,6 +10146,19 @@ figure as this session produced. Before the miner started, other load was 36%.
 **README.** Added the machine model, the quiet benchmark figure (~5,370 H/s,
 labelled as a benchmark) and the ~38 s startup. The live-mining peak and 8-hour
 figures are unchanged; this sweep used no pool.
+
+The benchmark binaries were local `target-cpu=native` builds, not the
+`apple-m1` release download. Low Power Mode was read before and after, not
+sampled per unit.
+
+**Review (Opus, jit-reviewer, round 1): no blocker or major; three minor, three
+nits.** Expectation sealed before spawn: no blocker or major, possibly wording on
+caveats. Found: a rounding error (43.9% for 43.96%), recurring backups described
+as early only, unlabelled live-mining README rows, and two missing conditions
+(build flags, Low Power Mode sampling), all fixed. Left as it was, predating this
+change: README's "about 20% slower" on battery is 28% below the ~5,280 row and
+matches an older baseline. False positives: none. Ledger:
+`git show 21b7c6c:REVIEW_PR118.md`.
 
 **Not established:** other machines; any live-pool figure; the cause of the 2.3 s
 build-to-build gap; a swapped allocation-order control as such (the A/A covers

@@ -5,7 +5,7 @@
 On an M2 Max, the #68 change cut the dataset build from about 41.5 s to 37.1 s on
 quiet pairs (all 60 pairs favoured it; a 2.3 s build-to-build effect limits the
 precision). LDNP measured +1.04% over its A/A control at 11 threads. Peak memory
-across a seed change is 43.9% below the pre-#91 build. README figures updated.
+across a seed change is about 44% below the pre-#91 build. README figures updated.
 
 ---
 

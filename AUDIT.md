@@ -10215,10 +10215,15 @@ one optional nit (no separate `tasks/RELEASE-04` file; this is recorded under
 **Review (Sonnet, pr-reviewer, round 2, after the rebase): no blocker or major;
 two minor, three nits.** Expectation stated before spawn: no blocker or major, at
 most a wording nit. Found: the addendum attributed the lead's choices to the
-owner, and closing the issues left four task-file statements untrue (both missed
+owner, and closing the issues left statements in four task files untrue (both missed
 by the lead); also an incomplete Files line, imprecise wording about what was
 lost, and the addendum having no heading. All fixed. False positives: none.
 Ledger: `git show b616f4b:REVIEW_REL04_R2.md`.
+
+**Review (Sonnet, pr-reviewer, round 3): no blocker, major or minor; one nit**
+(a miscount in the paragraph above, fixed). No expectation was stated
+beforehand. Scope: the round 2 fixes and the append-only property. False
+positives: none. Ledger: `git show 47166f8:REVIEW_REL04_R3.md`.
 
 ### BENCH-03 addendum (2026-12-28): issues closed, raw logs deleted
 

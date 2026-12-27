@@ -10208,4 +10208,10 @@ is untested; a browser download and the Gatekeeper prompt.
 **Review (Sonnet, pr-reviewer, round 1): mergeable**, no inaccurate statement;
 one optional nit (no separate `tasks/RELEASE-04` file; this is recorded under
 `RELEASE-03`'s). Expectation stated beforehand: none. Ledger:
-`git show 70e3062:REVIEW_REL04.md`, local branch `rel-0.1.4-record` only.
+`git show 178f1f6:REVIEW_REL04.md`, branch `rel-0.1.4-record`.
+
+**Appended to BENCH-03 (2026-12-28): raw logs deleted; issues closed.** At the
+owner's request, #68, #69 and #70 were closed, and
+`.claude/worktrees/bench-2026-12-27/` was deleted: the raw logs, driver, analysis
+script and builds. BENCH-03 above says they are kept locally; that is no longer
+so. Its per-run figures can no longer be re-derived, only re-measured.

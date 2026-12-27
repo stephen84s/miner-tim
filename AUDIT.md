@@ -10148,8 +10148,9 @@ labelled as a benchmark) and the ~38 s startup. The live-mining peak and 8-hour
 figures are unchanged; this sweep used no pool.
 
 The benchmark binaries were local `target-cpu=native` builds, not the
-`apple-m1` release download. Low Power Mode was read once, at 19:07 during the
-final memory block (off), and not sampled per unit.
+`apple-m1` release download. Low Power Mode was not sampled per unit. The lead
+read it as off at 19:07, about three minutes before the final memory block, and
+the round 1 reviewer read it as off after the sweep.
 
 **Review (Opus, jit-reviewer, round 1): no blocker or major; three minor, three
 nits.** Expectation sealed before spawn: no blocker or major, possibly wording on
@@ -10162,10 +10163,16 @@ matches an older baseline. False positives: none. Ledger:
 
 **Review (Sonnet, pr-reviewer, round 2): no blocker or major; one minor, one
 nit.** No expectation was sealed. Found: the round 1 fix claimed Low Power Mode
-was read before and after, when one reading exists (corrected above), and the
+was read before and after, which nothing supports (corrected above), and the
 README tied the native build only to the new figures. Missed by round 1: nothing
 (the minor came from its fix). False positives: none. Ledger:
 `git show b55f856:REVIEW_PR118.md`.
+
+**Review (Sonnet, pr-reviewer, round 3): no blocker or major; two minor, one
+nit.** No expectation was sealed. Found: the round 2 fix put the 19:07 reading
+inside the final memory block, which began at 19:10, and called it the only
+reading when round 1 had taken one too (both corrected above), and uneven README
+wrapping. False positives: none. Ledger: `git show c4be0ea:REVIEW_PR118.md`.
 
 **Not established:** other machines; any live-pool figure; the cause of the 2.3 s
 build-to-build gap; a swapped allocation-order control as such (the A/A covers

@@ -10,7 +10,7 @@ Docs only; nothing for jit-reviewer or ci-reviewer. No prior expectation was giv
 ## Checked
 - origin/main:AUDIT.md (858074 bytes) is a byte prefix of HEAD's; numstat 46 added, 0 removed.
 - origin/main = c672fd7 (API) = merge-base.
-- #68, #69, #70 closed/completed 2026-12-27T15:27Z (2026-12-28 local); closing comments
+- #68, #69, #70 closed/completed 2026-12-27T15:27Z (2026-12-28 local, offset +1100 per `date +%z`); closing comments
   agree with BENCH-03. #109 open.
 - `.claude/worktrees/bench-2026-12-27/` is absent from the main checkout.
 - M1 fixed: the addendum separates the owner's request from the lead's choice; quote matches.

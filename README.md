@@ -274,8 +274,10 @@ efficiency cores, 32 GB RAM**, plugged in, with Low Power Mode off:
 | On battery, Low Power Mode on | ~3,800 H/s (about 20% slower) |
 
 The benchmark and startup figures are from 27 December 2026 (version 0.1.4,
-macOS 26.7.3, Rust 1.97.1), from a local build tuned to this chip. The benchmark
-has no pool or network, so live mining will not match it exactly. The other rows are from earlier runs.
+macOS 26.7.3, Rust 1.97.1). The benchmark
+has no pool or network, so live mining will not match it exactly. The other rows are from earlier runs. The benchmark,
+startup and live-mining figures all come from builds tuned to this chip, not the
+downloadable release.
 
 Three things matter more than they look:
 
